@@ -16,6 +16,10 @@
     const snowEngine = new SnowGaze.SnowEngine();
     const audioEngine = new SnowGaze.AudioEngine();
 
+    snowEngine.setSfxHandler(function (type, opts) {
+      audioEngine.playSnowSfx(type, opts);
+    });
+
     let logicalWidth = 0;
     let logicalHeight = 0;
     let isPaused = false;

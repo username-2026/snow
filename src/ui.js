@@ -35,7 +35,7 @@
       this.uiVisible = false;
       this.pointerOverUI = false;
       this.isScooping = false;
-      this.justScooped = false;
+      this.suppressNextCanvasClick = false;
       this.hideTimerId = null;
       this.hintTimerId = null;
 
@@ -229,13 +229,30 @@
      * 이벤트 리스너 바인딩
      */
     _bindEvents() {
-      // 캔버스 위에서 바닥 눈을 눌러 드래그하면 눈을 퍼올리고, 떼면 던짐
+      // 우클릭 시 눈싸움 던지기(컨텍스트 메뉴 차단)
+      this.canvas.addEventListener("contextmenu", (e) => {
+        if (this.settings.mouseInteractive && !this.settingsOpen) {
+          e.preventDefault();
+        }
+      });
+
+      // 캔버스 위 좌클릭(굴리기/연타 부수기/조준 투척) 및 우클릭(눈싸움) 처리
       this.canvas.addEventListener("pointerdown", (e) => {
+        if (this.settingsOpen) return;
+
+        if (e.button === 2) {
+          this._dismissHint();
+          this.snowEngine.updatePointer(e.clientX, e.clientY, true);
+          this.snowEngine.throwSnowballAt(e.clientX, e.clientY);
+          return;
+        }
+
         if (e.button !== undefined && e.button !== 0) return;
         this.snowEngine.updatePointer(e.clientX, e.clientY, true);
         if (this.snowEngine.startScoop(e.clientX, e.clientY)) {
           this.isScooping = true;
-          this.justScooped = false;
+        } else if (this.snowEngine.consumeClickSuppressed()) {
+          this.suppressNextCanvasClick = true;
         }
       });
 
@@ -245,7 +262,6 @@
         }
         if (this.isScooping) {
           this.snowEngine.moveScoop(e.clientX, e.clientY);
-          this.justScooped = true;
         }
         this.showUI();
       });
@@ -253,6 +269,9 @@
       const finishScoop = () => {
         if (!this.isScooping) return;
         this.snowEngine.releaseScoop();
+        if (this.snowEngine.consumeClickSuppressed()) {
+          this.suppressNextCanvasClick = true;
+        }
         this.isScooping = false;
       };
       global.addEventListener("pointerup", finishScoop);
@@ -284,8 +303,8 @@
       // 캔버스 빈 영역 클릭/터치 시 눈 건드리기 또는 Sheet 닫기 / UI 토글
       this.canvas.addEventListener("click", (e) => {
         this._dismissHint();
-        if (this.justScooped) {
-          this.justScooped = false;
+        if (this.suppressNextCanvasClick || this.snowEngine.consumeClickSuppressed()) {
+          this.suppressNextCanvasClick = false;
           return;
         }
         if (this.settingsOpen) {

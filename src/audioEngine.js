@@ -54,6 +54,9 @@
       this.fireTargetEnvelope = 0;
       this.fireEnvelopeRate = 1 / 0.8;
       this.fireTickTimerId = null;
+
+      // 눈 상호작용 효과음 스로틀
+      this.lastSfxTime = 0;
     }
 
     /**
@@ -750,6 +753,137 @@
       }
       if (this.fireDecksReady && !this.muted) {
         this._tickFireLoop(0);
+      }
+    }
+
+    /**
+     * 눈 파편 타격("타타타탁")·붕괴·투척·착지 효과음 합성 재생
+     */
+    playSnowSfx(type, options) {
+      if (
+        this.muted ||
+        !this.initialized ||
+        !this.ctx ||
+        this.ctx.state !== "running" ||
+        !this.sharedPinkBuffer ||
+        !this.preMaster
+      ) {
+        return;
+      }
+
+      const now = this.ctx.currentTime;
+      if (now - this.lastSfxTime < 0.024) return;
+      this.lastSfxTime = now;
+
+      const opts = options || {};
+      const pan = Math.max(-0.85, Math.min(0.85, Number(opts.pan) || 0));
+      const combo = Math.max(1, Math.min(12, Number(opts.combo) || 1));
+
+      if (type === "chip") {
+        // 짧고 경쾌한 눈 깨짐 사운드 (연타할수록 피치 상승)
+        const noiseSrc = this.ctx.createBufferSource();
+        noiseSrc.buffer = this.sharedPinkBuffer;
+        const filter = this.ctx.createBiquadFilter();
+        filter.type = "bandpass";
+        filter.frequency.value = 1400 + combo * 145 + Math.random() * 240;
+        filter.Q.value = 1.4;
+        const nGain = this.ctx.createGain();
+        nGain.gain.setValueAtTime(0.001, now);
+        nGain.gain.linearRampToValueAtTime(0.24, now + 0.005);
+        nGain.gain.exponentialRampToValueAtTime(0.0005, now + 0.068);
+        noiseSrc.connect(filter);
+        filter.connect(nGain);
+        this._connectWithPan(nGain, pan, this.preMaster);
+        noiseSrc.start(now, Math.random() * 4.0, 0.08);
+
+        const osc = this.ctx.createOscillator();
+        osc.type = "triangle";
+        const baseFreq = 185 + combo * 18;
+        osc.frequency.setValueAtTime(baseFreq, now);
+        osc.frequency.exponentialRampToValueAtTime(72, now + 0.055);
+        const oGain = this.ctx.createGain();
+        oGain.gain.setValueAtTime(0.16, now);
+        oGain.gain.exponentialRampToValueAtTime(0.0005, now + 0.06);
+        osc.connect(oGain);
+        this._connectWithPan(oGain, pan, this.preMaster);
+        osc.start(now);
+        osc.stop(now + 0.065);
+      } else if (type === "shatter") {
+        // 완전히 무너지며 눈가루가 사방으로 터지는 소리
+        const noiseSrc = this.ctx.createBufferSource();
+        noiseSrc.buffer = this.sharedPinkBuffer;
+        const filter = this.ctx.createBiquadFilter();
+        filter.type = "bandpass";
+        filter.frequency.setValueAtTime(1050, now);
+        filter.frequency.exponentialRampToValueAtTime(380, now + 0.24);
+        filter.Q.value = 0.85;
+        const nGain = this.ctx.createGain();
+        nGain.gain.setValueAtTime(0.001, now);
+        nGain.gain.linearRampToValueAtTime(0.34, now + 0.01);
+        nGain.gain.exponentialRampToValueAtTime(0.0005, now + 0.25);
+        noiseSrc.connect(filter);
+        filter.connect(nGain);
+        this._connectWithPan(nGain, pan, this.preMaster);
+        noiseSrc.start(now, Math.random() * 4.0, 0.27);
+
+        const osc = this.ctx.createOscillator();
+        osc.type = "triangle";
+        osc.frequency.setValueAtTime(145, now);
+        osc.frequency.exponentialRampToValueAtTime(42, now + 0.14);
+        const oGain = this.ctx.createGain();
+        oGain.gain.setValueAtTime(0.24, now);
+        oGain.gain.exponentialRampToValueAtTime(0.0005, now + 0.15);
+        osc.connect(oGain);
+        this._connectWithPan(oGain, pan, this.preMaster);
+        osc.start(now);
+        osc.stop(now + 0.16);
+      } else if (type === "throw") {
+        // 가벼운 눈덩이 투척 바람 소리
+        const noiseSrc = this.ctx.createBufferSource();
+        noiseSrc.buffer = this.sharedPinkBuffer;
+        const filter = this.ctx.createBiquadFilter();
+        filter.type = "bandpass";
+        filter.frequency.setValueAtTime(620, now);
+        filter.frequency.linearRampToValueAtTime(1480, now + 0.045);
+        filter.frequency.linearRampToValueAtTime(840, now + 0.11);
+        filter.Q.value = 1.6;
+        const nGain = this.ctx.createGain();
+        nGain.gain.setValueAtTime(0.001, now);
+        nGain.gain.linearRampToValueAtTime(0.14, now + 0.025);
+        nGain.gain.exponentialRampToValueAtTime(0.0005, now + 0.115);
+        noiseSrc.connect(filter);
+        filter.connect(nGain);
+        this._connectWithPan(nGain, pan, this.preMaster);
+        noiseSrc.start(now, Math.random() * 4.0, 0.13);
+      } else if (type === "splat") {
+        // 묵직한 눈덩이 퍽 착지음
+        const noiseSrc = this.ctx.createBufferSource();
+        noiseSrc.buffer = this.sharedPinkBuffer;
+        const filter = this.ctx.createBiquadFilter();
+        filter.type = "bandpass";
+        filter.frequency.setValueAtTime(920, now);
+        filter.frequency.exponentialRampToValueAtTime(420, now + 0.1);
+        filter.Q.value = 1.0;
+        const nGain = this.ctx.createGain();
+        nGain.gain.setValueAtTime(0.001, now);
+        nGain.gain.linearRampToValueAtTime(0.22, now + 0.008);
+        nGain.gain.exponentialRampToValueAtTime(0.0005, now + 0.115);
+        noiseSrc.connect(filter);
+        filter.connect(nGain);
+        this._connectWithPan(nGain, pan, this.preMaster);
+        noiseSrc.start(now, Math.random() * 4.0, 0.13);
+
+        const osc = this.ctx.createOscillator();
+        osc.type = "sine";
+        osc.frequency.setValueAtTime(128, now);
+        osc.frequency.exponentialRampToValueAtTime(48, now + 0.075);
+        const oGain = this.ctx.createGain();
+        oGain.gain.setValueAtTime(0.2, now);
+        oGain.gain.exponentialRampToValueAtTime(0.0005, now + 0.085);
+        osc.connect(oGain);
+        this._connectWithPan(oGain, pan, this.preMaster);
+        osc.start(now);
+        osc.stop(now + 0.09);
       }
     }
   }
