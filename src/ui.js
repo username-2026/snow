@@ -13,6 +13,7 @@
     windVolume: 55,
     fireVolume: 25,
     accumulation: true,
+    unlimitedSnow: false,
     showClock: true,
     mouseInteractive: true
   };
@@ -108,6 +109,7 @@
       this.fireVolumeValue = document.getElementById("fire-volume-value");
 
       this.toggleAccumulation = document.getElementById("toggle-accumulation");
+      this.toggleUnlimitedSnow = document.getElementById("toggle-unlimited-snow");
       this.toggleClock = document.getElementById("toggle-clock");
       this.toggleMouse = document.getElementById("toggle-mouse");
       this.clearSnowBtn = document.getElementById("clear-snow-btn");
@@ -202,6 +204,10 @@
       this.toggleAccumulation.checked = Boolean(this.settings.accumulation);
       this.toggleAccumulation.setAttribute("aria-checked", String(this.toggleAccumulation.checked));
       this.snowEngine.setAccumulationEnabled(this.settings.accumulation);
+
+      this.toggleUnlimitedSnow.checked = Boolean(this.settings.unlimitedSnow);
+      this.toggleUnlimitedSnow.setAttribute("aria-checked", String(this.toggleUnlimitedSnow.checked));
+      this.snowEngine.setUnlimitedAccumulation(this.settings.unlimitedSnow);
 
       this.toggleClock.checked = Boolean(this.settings.showClock);
       this.toggleClock.setAttribute("aria-checked", String(this.toggleClock.checked));
@@ -389,6 +395,13 @@
         this.settings.accumulation = this.toggleAccumulation.checked;
         this.toggleAccumulation.setAttribute("aria-checked", String(this.settings.accumulation));
         this.snowEngine.setAccumulationEnabled(this.settings.accumulation);
+        this._saveSettings();
+      });
+
+      this.toggleUnlimitedSnow.addEventListener("change", () => {
+        this.settings.unlimitedSnow = this.toggleUnlimitedSnow.checked;
+        this.toggleUnlimitedSnow.setAttribute("aria-checked", String(this.settings.unlimitedSnow));
+        this.snowEngine.setUnlimitedAccumulation(this.settings.unlimitedSnow);
         this._saveSettings();
       });
 

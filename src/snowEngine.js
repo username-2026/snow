@@ -17,6 +17,7 @@
       this.windDirection = 1; // -1(왼쪽) | 1(오른쪽)
       this.accumulationSpeed = 1.0; // 0.2 ~ 5.0
       this.accumulationEnabled = true;
+      this.unlimitedAccumulation = false;
       this.mouseInteractive = true;
       this.reducedMotion = false;
 
@@ -250,6 +251,10 @@
       this.accumulationEnabled = Boolean(enabled);
     }
 
+    setUnlimitedAccumulation(enabled) {
+      this.unlimitedAccumulation = Boolean(enabled);
+    }
+
     setMouseInteractive(enabled) {
       this.mouseInteractive = Boolean(enabled);
     }
@@ -287,6 +292,13 @@
       return this.currentWindFactor;
     }
 
+    _getMaxAllowedNorm(profile) {
+      if (this.unlimitedAccumulation) {
+        return Math.max(1.0, this.height / Math.max(1, this._getGroundMaxPx()));
+      }
+      return Math.min(1.0, profile * 0.78);
+    }
+
     _depositToSurface(surface, u, gainNorm) {
       const count = surface.sampleCount;
       const centerIdx = Math.max(0, Math.min(count - 1, Math.floor(u * (count - 1))));
@@ -297,10 +309,13 @@
         if (idx < 0 || idx >= count) continue;
 
         const profile = surface.driftProfile[idx];
-        const localMaxNorm = Math.min(1.0, profile * 0.78);
+        const localMaxNorm = this._getMaxAllowedNorm(profile);
         const cur = surface.heights[idx];
         if (cur < localMaxNorm) {
-          const add = gainNorm * spreadWeights[k + 2] * profile * (1 - cur / localMaxNorm);
+          const damp = this.unlimitedAccumulation
+            ? Math.max(0.25, 1 - cur / localMaxNorm)
+            : 1 - cur / localMaxNorm;
+          const add = gainNorm * spreadWeights[k + 2] * profile * damp;
           surface.heights[idx] = Math.min(localMaxNorm, cur + add);
         }
       }
@@ -390,7 +405,8 @@
           if (pushDir !== 0) {
             const pushIdx = idx + pushDir * Math.max(2, Math.round(radiusSamples * 0.85));
             if (pushIdx >= 0 && pushIdx < count) {
-              h[pushIdx] = Math.min(1.0, h[pushIdx] + carve * 0.35);
+              const maxPushNorm = this.unlimitedAccumulation ? this._getMaxAllowedNorm(1) : 1.0;
+              h[pushIdx] = Math.min(maxPushNorm, h[pushIdx] + carve * 0.35);
             }
           }
         }
@@ -508,13 +524,13 @@
       const maxPx = this._getGroundMaxPx();
       const pointerX = this.pointer.x;
       const pointerY = this.pointer.y;
-      if (pointerX < 0 || pointerX > this.width || pointerY < this.height - maxPx - 44) {
+      if (pointerX < 0 || pointerX > this.width) {
         return;
       }
 
       const u = pointerX / Math.max(1, this.width);
       const localTopY = this.height - this._sampleSurface(this.groundSurface, u) * maxPx;
-      if (pointerY < localTopY - 42) return;
+      if (pointerY < localTopY - 48) return;
 
       const moveDir = this.pointer.vx >= 0 ? 1 : -1;
       const carvePower = Math.min(0.45, (speed / 240) * dt * 3.8);
@@ -595,7 +611,7 @@
         if (kp.carryAmount > 0 && kp.vy > 0 && kp.x >= 0 && kp.x < this.width) {
           const u = kp.x / Math.max(1, this.width);
           const curPx = this.accumulationEnabled ? this._sampleSurface(this.groundSurface, u) * maxPx : 0;
-          const hitY = this.height - curPx * 0.75;
+          const hitY = Math.max(4, this.height - curPx * 0.75);
           if (kp.y >= hitY) {
             if (this.accumulationEnabled) {
               this._depositToSurface(this.groundSurface, u, kp.carryAmount);
@@ -690,7 +706,7 @@
           this.accumulationEnabled && inViewport
             ? this._sampleSurface(this.groundSurface, u) * groundMaxPx
             : 0;
-        const hitY = this.height - curPx * 0.75;
+        const hitY = Math.max(4, this.height - curPx * 0.75);
 
         if (f.y >= hitY) {
           if (this.accumulationEnabled && inViewport) {
@@ -849,16 +865,18 @@
       if (len < 2 || this.width <= 0 || maxPx <= 0) return;
 
       let hasSnow = false;
-      for (let i = 0; i < len; i += 2) {
+      let maxNorm = 0;
+      for (let i = 0; i < len; i++) {
+        if (h[i] > maxNorm) maxNorm = h[i];
         if (h[i] * maxPx > 0.35) {
           hasSnow = true;
-          break;
         }
       }
       if (!hasSnow) return;
 
       const baseLine = this.height;
-      const snowGrad = ctx.createLinearGradient(0, baseLine - maxPx, 0, baseLine + 6);
+      const peakPx = Math.max(maxPx, maxNorm * maxPx);
+      const snowGrad = ctx.createLinearGradient(0, Math.max(0, baseLine - peakPx), 0, baseLine + 6);
       if (themeId === "streetlight") {
         snowGrad.addColorStop(0, "rgba(235, 243, 255, 0.92)");
         snowGrad.addColorStop(0.55, "rgba(198, 214, 240, 0.94)");
