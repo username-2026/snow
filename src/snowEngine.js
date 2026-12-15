@@ -34,6 +34,8 @@
       this.thrownBalls = [];
       this.rollingBall = null;
       this.pendingBallPick = null;
+      this.pendingSnowmanPick = null;
+      this.draggingSnowman = null;
       this.aimThrow = null;
       this.targetCount = 240;
       this.groundSurface = this._createSurface(160);
@@ -205,6 +207,10 @@
           this.rollingBall.targetX *= scaleX;
           this.rollingBall.targetY *= scaleY;
         }
+        if (this.draggingSnowman) {
+          this.draggingSnowman.x *= scaleX;
+          this.draggingSnowman.baseY *= scaleY;
+        }
         this._syncFlakeCount();
       }
     }
@@ -336,6 +342,8 @@
       this.thrownBalls.length = 0;
       this.rollingBall = null;
       this.pendingBallPick = null;
+      this.pendingSnowmanPick = null;
+      this.draggingSnowman = null;
       this.aimThrow = null;
       this.rapidTapCombo = 0;
       this.lastRapidTapTime = 0;
@@ -589,18 +597,20 @@
     }
 
     /**
-     * 놓여진 눈덩이 객체 생성 (내구도/균열/흔들림 상태 포함)
+     * 놓여진 눈덩이 객체 생성 (내구도/균열/흔들림/눈 맞음 복구 상태 포함)
      */
     _createPlacedBall(u, y, radius, angle, extra) {
       const maxHp = Math.max(3, Math.min(6, Math.round(radius / 7)));
       const opts = extra || {};
       const cracks = Array.isArray(opts.cracks) ? opts.cracks : [];
       const hp = typeof opts.hp === "number" ? opts.hp : maxHp;
+      const origRadius = typeof opts.origRadius === "number" ? Math.max(radius, opts.origRadius) : radius;
       return {
         u: u,
         y: y,
         vy: 0,
         radius: radius,
+        origRadius: origRadius,
         angle: angle,
         settled: Boolean(opts.settled),
         maxHp: typeof opts.maxHp === "number" ? opts.maxHp : maxHp,
@@ -608,24 +618,146 @@
         hitShake: 0,
         hitFlash: 0,
         lastHitTime: 0,
+        healProgress: 0,
+        healGlow: 0,
+        healDelay: 0,
         cracks: cracks
       };
     }
 
     /**
-     * 눈사람 객체에 내구도/균열/모자 탈락 상태 초기화
+     * 눈사람 객체에 내구도/균열/모자 탈락/눈 맞음 복구/낙하 상태 초기화
      */
     _initSnowmanStats(sm) {
       const hasTop = sm.topRadius > 0;
       const maxHp = hasTop ? 7 : 5;
       sm.maxHp = maxHp;
       sm.hp = maxHp;
+      sm.origBaseRadius = sm.baseRadius;
+      sm.origHeadRadius = sm.headRadius;
+      sm.origTopRadius = sm.topRadius || 0;
+      sm.dropY = 0;
+      sm.dropVy = 0;
       sm.hitShake = 0;
       sm.hitFlash = 0;
       sm.lastHitTime = 0;
+      sm.healProgress = 0;
+      sm.healGlow = 0;
+      sm.healDelay = 0;
       sm.hatDetached = false;
       sm.cracks = [];
       return sm;
+    }
+
+    _isSnowmanDamaged(sm) {
+      return (
+        sm.hp < (sm.maxHp || 5) ||
+        (sm.cracks && sm.cracks.length > 0) ||
+        Boolean(sm.hatDetached) ||
+        sm.baseRadius < (sm.origBaseRadius || sm.baseRadius) - 0.15 ||
+        ((sm.origTopRadius || 0) > 0 && (sm.topRadius || 0) <= 0)
+      );
+    }
+
+    _isBallDamaged(ball) {
+      return (
+        ball.hp < (ball.maxHp || 3) ||
+        (ball.cracks && ball.cracks.length > 0) ||
+        ball.radius < (ball.origRadius || ball.radius) - 0.15
+      );
+    }
+
+    /**
+     * 내리는 눈송이가 손상된 눈사람에 닿았을 때 서서히 복구
+     */
+    _healSnowmanByFlake(sm, flake) {
+      this._spawnSnowPuff(
+        flake.x,
+        flake.y,
+        (Math.random() - 0.5) * 18,
+        -10 - Math.random() * 14,
+        1.2 + Math.random() * 1.1,
+        0
+      );
+      sm.healGlow = Math.min(1, (sm.healGlow || 0) + 0.45);
+
+      const origBase = sm.origBaseRadius || sm.baseRadius;
+      const origHead = sm.origHeadRadius || sm.headRadius;
+      const origTop = sm.origTopRadius || 0;
+      if (sm.baseRadius < origBase) {
+        sm.baseRadius = Math.min(origBase, sm.baseRadius + (origBase - sm.baseRadius) * 0.14);
+      }
+      if (sm.headRadius < origHead) {
+        sm.headRadius = Math.min(origHead, sm.headRadius + (origHead - sm.headRadius) * 0.14);
+      }
+      if (sm.topRadius > 0 && origTop > 0 && sm.topRadius < origTop) {
+        sm.topRadius = Math.min(origTop, sm.topRadius + (origTop - sm.topRadius) * 0.14);
+      }
+
+      sm.healProgress = (sm.healProgress || 0) + 0.24 + (flake.depth || 0.5) * 0.24;
+      const maxHp = sm.maxHp || 5;
+      while (sm.healProgress >= 1 && this._isSnowmanDamaged(sm)) {
+        sm.healProgress -= 1;
+        if (sm.hp < maxHp) {
+          sm.hp = Math.min(maxHp, sm.hp + 1);
+        }
+        if (sm.cracks && sm.cracks.length > 0) {
+          sm.cracks.splice(0, Math.min(3, sm.cracks.length));
+        }
+        if (sm.hatDetached && sm.hp > Math.ceil(maxHp * 0.5)) {
+          sm.hatDetached = false;
+        }
+        if (origTop > 0 && (sm.topRadius || 0) <= 0 && sm.hp > Math.ceil(maxHp * 0.65)) {
+          sm.topRadius = Math.max(6, origTop * 0.72);
+        }
+        if (sm.hp >= maxHp) {
+          sm.baseRadius = origBase;
+          sm.headRadius = origHead;
+          sm.topRadius = origTop;
+          sm.hatDetached = false;
+          if (sm.cracks) sm.cracks.length = 0;
+          sm.healProgress = 0;
+          break;
+        }
+      }
+    }
+
+    /**
+     * 내리는 눈송이가 손상된 바닥 눈덩이에 닿았을 때 서서히 복구
+     */
+    _healPlacedBallByFlake(ball, flake) {
+      this._spawnSnowPuff(
+        flake.x,
+        flake.y,
+        (Math.random() - 0.5) * 16,
+        -8 - Math.random() * 12,
+        1.1 + Math.random() * 1.0,
+        0
+      );
+      ball.healGlow = Math.min(1, (ball.healGlow || 0) + 0.45);
+
+      const origR = ball.origRadius || ball.radius;
+      if (ball.radius < origR) {
+        ball.radius = Math.min(origR, ball.radius + (origR - ball.radius) * 0.16);
+      }
+
+      ball.healProgress = (ball.healProgress || 0) + 0.26 + (flake.depth || 0.5) * 0.24;
+      const maxHp = ball.maxHp || 3;
+      while (ball.healProgress >= 1 && this._isBallDamaged(ball)) {
+        ball.healProgress -= 1;
+        if (ball.hp < maxHp) {
+          ball.hp = Math.min(maxHp, ball.hp + 1);
+        }
+        if (ball.cracks && ball.cracks.length > 0) {
+          ball.cracks.splice(0, Math.min(2, ball.cracks.length));
+        }
+        if (ball.hp >= maxHp) {
+          ball.radius = origR;
+          if (ball.cracks) ball.cracks.length = 0;
+          ball.healProgress = 0;
+          break;
+        }
+      }
     }
 
     /**
@@ -640,7 +772,7 @@
         const headR = sm.headRadius;
         const topR = sm.topRadius || 0;
 
-        const baseY = this._getSnowSurfaceY(sm.u) - baseR * 0.72;
+        const baseY = this._getSnowSurfaceY(sm.u) - baseR * 0.72 + (sm.dropY || 0);
         const midY = baseY - baseR * 0.75 - headR * 0.72;
         const topY = topR > 0 ? midY - headR * 0.75 - topR * 0.72 : midY;
 
@@ -701,6 +833,8 @@
       sm.hitShake = 1;
       sm.hitFlash = 1;
       sm.lastHitTime = now;
+      sm.healDelay = 0.6;
+      sm.healProgress = (sm.healProgress || 0) * 0.25;
 
       const hpRatio = Math.max(0, sm.hp / Math.max(1, sm.maxHp || 5));
       const parts = sm.topRadius > 0 ? ["base", "head", "top"] : ["base", "head"];
@@ -834,6 +968,8 @@
       ball.hitShake = 1;
       ball.hitFlash = 1;
       ball.lastHitTime = now;
+      ball.healDelay = 0.6;
+      ball.healProgress = (ball.healProgress || 0) * 0.25;
       ball.radius = Math.max(6, ball.radius * 0.89);
 
       for (let c = 0; c < 2; c++) {
@@ -993,6 +1129,9 @@
       );
       const growth = Math.min(stepDist, 22) * 0.036 + Math.min(carved, 0.18) * 3.2;
       ball.radius = Math.min(44, ball.radius + growth);
+      if (ball.origRadius) {
+        ball.origRadius = Math.max(ball.origRadius, ball.radius);
+      }
 
       if (stepDist > 4 && Math.random() < 0.35) {
         const u = Math.max(0, Math.min(1, ball.x / Math.max(1, this.width)));
@@ -1009,18 +1148,25 @@
     }
 
     /**
-     * 좌클릭 시작: 눈사람 즉시 타격, 기존 눈덩이 선택 대기, 바닥 굴리기, 또는 공중 새총 조준
+     * 좌클릭 시작: 눈사람 클릭/드래그 대기, 눈덩이 선택 대기, 바닥 굴리기, 또는 공중 새총 조준
      */
     startScoop(x, y) {
       if (!this.mouseInteractive || this.reducedMotion) return false;
       if (this.width <= 0 || this.height <= 0 || x < 0 || x > this.width) return false;
 
-      // 1. 눈사람 클릭 시 즉시 타격(연타로 점차 부서짐)
+      // 1. 눈사람 위를 누르면 드래그(들고 이동) vs 클릭(타격) 판정 대기
       const hitSnowman = this._findSnowmanAt(x, y);
       if (hitSnowman) {
-        this._damageSnowman(hitSnowman.index, x, y, 1, 0);
-        this.lastActionConsumedClick = true;
-        return false;
+        const sm = hitSnowman.snowman;
+        const baseY = this._getSnowSurfaceY(sm.u) - sm.baseRadius * 0.72 + (sm.dropY || 0);
+        this.pendingSnowmanPick = {
+          snowman: sm,
+          startX: x,
+          startY: y,
+          offsetX: sm.u * this.width - x,
+          offsetY: baseY - y
+        };
+        return true;
       }
 
       // 2. 바닥 눈덩이 위를 누르면 드래그(들기) vs 클릭(타격) 판정 대기
@@ -1046,6 +1192,7 @@
           targetX: x,
           targetY: y,
           radius: 7,
+          origRadius: 7,
           angle: 0,
           rolledDist: 0,
           fromPlaced: false,
@@ -1070,9 +1217,45 @@
     }
 
     /**
-     * 좌클릭 드래그: 눈덩이 선택/슬링샷 조준 전환 및 마우스 속도에 맞춘 묵직한 눈덩이 굴리기
+     * 좌클릭 드래그: 눈사람 들고 이동, 눈덩이 선택/슬링샷 조준 전환 및 마우스 속도에 맞춘 묵직한 굴리기
      */
     moveScoop(x, y) {
+      // 0. 눈사람 클릭 vs 드래그(들고 이동) 분기
+      if (this.pendingSnowmanPick) {
+        const pick = this.pendingSnowmanPick;
+        const sm = pick.snowman;
+        const now = performance.now();
+        const threshold = now - (sm.lastHitTime || 0) < 420 ? 18 : 10;
+        const movedDist = Math.hypot(x - pick.startX, y - pick.startY);
+        if (movedDist >= threshold) {
+          this.pendingSnowmanPick = null;
+          const idx = this.snowmen.indexOf(sm);
+          if (idx !== -1) {
+            this.snowmen.splice(idx, 1);
+            this.draggingSnowman = {
+              snowman: sm,
+              x: Math.max(24, Math.min(this.width - 24, x + pick.offsetX)),
+              baseY: Math.max(48, Math.min(this.height - 10, y + pick.offsetY)),
+              offsetX: pick.offsetX,
+              offsetY: pick.offsetY,
+              sway: 0
+            };
+          }
+        }
+        return;
+      }
+
+      // 0-1. 들고 있는 눈사람 이동
+      if (this.draggingSnowman) {
+        const drag = this.draggingSnowman;
+        const nextX = Math.max(24, Math.min(this.width - 24, x + drag.offsetX));
+        const nextBaseY = Math.max(48, Math.min(this.height - 10, y + drag.offsetY));
+        drag.sway = Math.max(-0.28, Math.min(0.28, drag.sway * 0.72 + (nextX - drag.x) * 0.008));
+        drag.x = nextX;
+        drag.baseY = nextBaseY;
+        return;
+      }
+
       // A. 바닥 눈덩이 클릭 vs 드래그(집어 들기) 분기
       if (this.pendingBallPick) {
         const pick = this.pendingBallPick;
@@ -1091,6 +1274,7 @@
               targetX: x,
               targetY: y,
               radius: ball.radius,
+              origRadius: ball.origRadius || ball.radius,
               angle: ball.angle,
               rolledDist: 20,
               fromPlaced: true,
@@ -1151,9 +1335,39 @@
     }
 
     /**
-     * 좌클릭 해제: 눈덩이 타격, 새총 투척, 눈사람 합체, 스냅 던지기, 바닥 안착 또는 눈 헤집기
+     * 좌클릭 해제: 눈사람 타격/내려놓기, 눈덩이 타격, 새총 투척, 눈사람 합체, 스냅 던지기, 바닥 안착
      */
     releaseScoop() {
+      // 0. 눈사람을 드래그 없이 클릭만 했으면 연타 타격 처리
+      if (this.pendingSnowmanPick) {
+        const pick = this.pendingSnowmanPick;
+        this.pendingSnowmanPick = null;
+        const idx = this.snowmen.indexOf(pick.snowman);
+        if (idx !== -1) {
+          this._damageSnowman(idx, pick.startX, pick.startY, 1, 0);
+        }
+        this.lastActionConsumedClick = true;
+        return;
+      }
+
+      // 0-1. 들고 이동하던 눈사람을 새 위치에 내려놓기 (공중에 놓으면 중력으로 낙하 착지)
+      if (this.draggingSnowman) {
+        const drag = this.draggingSnowman;
+        this.draggingSnowman = null;
+        const u = Math.max(0.04, Math.min(0.96, drag.x / Math.max(1, this.width)));
+        const surfaceY = this._getSnowSurfaceY(u);
+        const restBaseY = surfaceY - drag.snowman.baseRadius * 0.72;
+        drag.snowman.u = u;
+        drag.snowman.dropY = Math.min(0, drag.baseY - restBaseY);
+        drag.snowman.dropVy = 0;
+        this._pushSnowman(drag.snowman);
+        if (drag.snowman.dropY > -8) {
+          this._spawnCelebrateBurst(drag.x, Math.min(this.height - 2, surfaceY), 6);
+        }
+        this.lastActionConsumedClick = true;
+        return;
+      }
+
       // 1. 바닥 눈덩이를 드래그 없이 클릭만 했으면 연타 타격 처리
       if (this.pendingBallPick) {
         const pick = this.pendingBallPick;
@@ -1229,6 +1443,7 @@
         if (target.type === "snowman") {
           const sm = this.snowmen[target.index];
           sm.topRadius = Math.max(8, Math.min(ball.radius, sm.headRadius * 0.76));
+          sm.origTopRadius = sm.topRadius;
           sm.maxHp = (sm.maxHp || 5) + 2;
           sm.hp = Math.min(sm.maxHp, (sm.hp || 3) + 2);
           this._spawnCelebrateBurst(sm.u * this.width, target.y, 14);
@@ -1270,6 +1485,7 @@
             ball.radius,
             ball.angle,
             {
+              origRadius: ball.origRadius,
               maxHp: ball.maxHp,
               hp: ball.hp,
               cracks: ball.cracks
@@ -1379,7 +1595,7 @@
       if (!this.mouseInteractive || !this.accumulationEnabled || this.reducedMotion || !this.pointer.active) {
         return;
       }
-      if (this.rollingBall) return;
+      if (this.rollingBall || this.draggingSnowman || this.pendingSnowmanPick || this.pendingBallPick) return;
 
       const speed = Math.hypot(this.pointer.vx, this.pointer.vy);
       if (speed <= 8) return;
@@ -1535,13 +1751,29 @@
         }
         if (b.hitShake > 0) b.hitShake = Math.max(0, b.hitShake - dt * 6.5);
         if (b.hitFlash > 0) b.hitFlash = Math.max(0, b.hitFlash - dt * 5.0);
+        if (b.healGlow > 0) b.healGlow = Math.max(0, b.healGlow - dt * 2.2);
+        if (b.healDelay > 0) b.healDelay = Math.max(0, b.healDelay - dt);
       }
 
-      // 3. 눈사람 피격 흔들림 및 플래시 감쇠
+      // 3. 눈사람 피격 흔들림·회복 광택 감쇠 및 들어 올린 눈사람 낙하 착지
       for (let i = 0; i < this.snowmen.length; i++) {
         const sm = this.snowmen[i];
         if (sm.hitShake > 0) sm.hitShake = Math.max(0, sm.hitShake - dt * 6.5);
         if (sm.hitFlash > 0) sm.hitFlash = Math.max(0, sm.hitFlash - dt * 5.0);
+        if (sm.healGlow > 0) sm.healGlow = Math.max(0, sm.healGlow - dt * 2.2);
+        if (sm.healDelay > 0) sm.healDelay = Math.max(0, sm.healDelay - dt);
+
+        if ((sm.dropY || 0) < 0) {
+          sm.dropVy = (sm.dropVy || 0) + gravity * dt;
+          sm.dropY += sm.dropVy * dt;
+          if (sm.dropY >= 0) {
+            sm.dropY = 0;
+            sm.dropVy = 0;
+            const landX = sm.u * this.width;
+            const landY = Math.min(this.height - 2, this._getSnowSurfaceY(sm.u));
+            this._spawnCelebrateBurst(landX, landY, 8);
+          }
+        }
       }
 
       // 4. 던진 눈덩이 (우클릭 POV 원근 투척 & 좌클릭 포물선 투척)
@@ -1753,6 +1985,39 @@
       const blizzardRatio = baseWindRatio > 0.45 ? (baseWindRatio - 0.45) / 0.55 : 0;
       const groundMaxPx = this._getGroundMaxPx();
 
+      // 부서진 눈사람/눈덩이 중 눈을 맞으면 복구할 대상 목록 미리 계산
+      const healSnowmen = [];
+      for (let i = 0; i < this.snowmen.length; i++) {
+        const sm = this.snowmen[i];
+        if ((sm.healDelay || 0) <= 0 && this._isSnowmanDamaged(sm)) {
+          const sx = sm.u * this.width;
+          const baseR = sm.baseRadius;
+          const headR = sm.headRadius;
+          const topR = sm.topRadius || 0;
+          const baseY = this._getSnowSurfaceY(sm.u) - baseR * 0.72 + (sm.dropY || 0);
+          const midY = baseY - baseR * 0.75 - headR * 0.72;
+          const topY = topR > 0 ? midY - headR * 0.75 - topR * 0.72 : midY;
+          healSnowmen.push({
+            sm: sm,
+            sx: sx,
+            baseY: baseY,
+            midY: midY,
+            topY: topY,
+            baseR: baseR,
+            headR: headR,
+            topR: topR
+          });
+        }
+      }
+      const healBalls = [];
+      for (let i = 0; i < this.placedBalls.length; i++) {
+        const b = this.placedBalls[i];
+        if ((b.healDelay || 0) <= 0 && this._isBallDamaged(b)) {
+          healBalls.push({ ball: b, bx: b.u * this.width, by: b.y, r: b.radius });
+        }
+      }
+      const hasHealTargets = healSnowmen.length > 0 || healBalls.length > 0;
+
       for (let i = 0; i < this.flakes.length; i++) {
         const f = this.flakes[i];
 
@@ -1794,6 +2059,40 @@
         }
 
         const inViewport = f.x >= 0 && f.x < this.width;
+
+        if (hasHealTargets && inViewport && f.y > 0) {
+          let absorbedByObject = false;
+          for (let hIdx = 0; hIdx < healSnowmen.length; hIdx++) {
+            const target = healSnowmen[hIdx];
+            const sm = target.sm;
+            if (!this._isSnowmanDamaged(sm)) continue;
+            if (
+              Math.hypot(f.x - target.sx, f.y - target.baseY) <= target.baseR + 10 ||
+              Math.hypot(f.x - target.sx, f.y - target.midY) <= target.headR + 10 ||
+              (target.topR > 0 && Math.hypot(f.x - target.sx, f.y - target.topY) <= target.topR + 10)
+            ) {
+              this._healSnowmanByFlake(sm, f);
+              absorbedByObject = true;
+              break;
+            }
+          }
+          if (!absorbedByObject) {
+            for (let bIdx = 0; bIdx < healBalls.length; bIdx++) {
+              const target = healBalls[bIdx];
+              if (!this._isBallDamaged(target.ball)) continue;
+              if (Math.hypot(f.x - target.bx, f.y - target.by) <= target.r + 9) {
+                this._healPlacedBallByFlake(target.ball, f);
+                absorbedByObject = true;
+                break;
+              }
+            }
+          }
+          if (absorbedByObject) {
+            this._respawnAtTop(f);
+            continue;
+          }
+        }
+
         const u = inViewport ? f.x / Math.max(1, this.width) : 0;
         const curPx =
           this.accumulationEnabled && inViewport
@@ -1910,9 +2209,9 @@
     }
 
     /**
-     * 입체 음영과 회전 결이 살아있는 눈덩이 한 개 그리기 (균열 및 피격 플래시 포함)
+     * 입체 음영과 회전 결이 살아있는 눈덩이 한 개 그리기 (균열·피격 플래시·회복 광택 포함)
      */
-    _drawSnowball(ctx, x, y, r, angle, lightZone, cracks, hitFlash) {
+    _drawSnowball(ctx, x, y, r, angle, lightZone, cracks, hitFlash, healGlow) {
       if (r <= 1) return;
 
       // 은은한 하단 접지 그림자
@@ -1993,24 +2292,53 @@
         ctx.arc(x, y, r, 0, Math.PI * 2);
         ctx.fill();
       }
+
+      // 눈송이 맞아 서서히 복구될 때 은은한 설면 광택 테두리
+      if (healGlow && healGlow > 0.02) {
+        ctx.fillStyle = "rgba(205, 238, 255, " + (healGlow * 0.26).toFixed(3) + ")";
+        ctx.beginPath();
+        ctx.arc(x, y, r, 0, Math.PI * 2);
+        ctx.fill();
+
+        ctx.strokeStyle = "rgba(225, 245, 255, " + (healGlow * 0.45).toFixed(3) + ")";
+        ctx.lineWidth = 1.4;
+        ctx.beginPath();
+        ctx.arc(x, y, r + 1.5, 0, Math.PI * 2);
+        ctx.stroke();
+      }
     }
 
     /**
      * 나뭇가지 팔, 당근 코, 바람에 나부끼는 목도리, 모자를 갖춘 눈사람 렌더링
      */
-    _drawSnowman(ctx, sm, time, lightZone) {
+    _drawSnowman(ctx, sm, time, lightZone, overridePos) {
       const shakeMag = (sm.hitShake || 0) * 4.5;
       const shakeX = shakeMag > 0.05 ? Math.sin((time || 0) * 65 + sm.u * 20) * shakeMag : 0;
-      const x = sm.u * this.width + shakeX;
       const baseR = sm.baseRadius;
       const headR = sm.headRadius;
       const topR = sm.topRadius || 0;
 
-      const baseY = this._getSnowSurfaceY(sm.u) - baseR * 0.72;
+      const x = overridePos ? overridePos.x : sm.u * this.width + shakeX;
+      const clampedU = Math.max(0, Math.min(1, x / Math.max(1, this.width)));
+      const groundY = overridePos ? this._getSnowSurfaceY(clampedU) : this._getSnowSurfaceY(sm.u);
+      const baseY = overridePos
+        ? overridePos.baseY
+        : groundY - baseR * 0.72 + (sm.dropY || 0);
       const midY = baseY - baseR * 0.75 - headR * 0.72;
 
       const drawHeadR = topR > 0 ? topR : headR;
       const headY = topR > 0 ? midY - headR * 0.75 - topR * 0.72 : midY;
+
+      // 들어 올렸거나 공중에 떠 있을 때 바닥 접지 그림자
+      const liftPx = Math.max(0, groundY - baseR * 0.72 - baseY);
+      if (overridePos || (sm.dropY || 0) < -4) {
+        const shadowScale = Math.max(0.35, 1 - liftPx / 260);
+        const shadowAlpha = Math.max(0.08, 0.28 - liftPx / 900);
+        ctx.fillStyle = "rgba(6, 12, 24, " + shadowAlpha.toFixed(3) + ")";
+        ctx.beginPath();
+        ctx.arc(x, groundY + 1, baseR * 0.68 * shadowScale, 0, Math.PI * 2);
+        ctx.fill();
+      }
 
       // 나뭇가지 양팔 (몸통 뒤/옆에서 뻗어 나옴)
       const armAnchorY = baseY - baseR * 0.25;
@@ -2039,17 +2367,20 @@
       const headCracks = cracks.filter((c) => c.part === "head");
       const topCracks = cracks.filter((c) => c.part === "top");
       const flash = sm.hitFlash || 0;
+      const healGlow = sm.healGlow || 0;
+      const sway = overridePos ? overridePos.sway || 0 : 0;
+      const tiltEff = sm.tilt + sway;
 
       // 1단 몸통 (및 선택적 2단/3단 눈덩이)
-      this._drawSnowball(ctx, x, baseY, baseR, 0.4, lightZone, baseCracks, flash);
+      this._drawSnowball(ctx, x, baseY, baseR, 0.4, lightZone, baseCracks, flash, healGlow);
       if (topR > 0) {
-        this._drawSnowball(ctx, x + sm.tilt * 8, midY, headR, 1.1, lightZone, headCracks, flash);
-        this._drawSnowball(ctx, x + sm.tilt * 14, headY, topR, 1.8, lightZone, topCracks, flash);
+        this._drawSnowball(ctx, x + tiltEff * 8, midY, headR, 1.1, lightZone, headCracks, flash, healGlow);
+        this._drawSnowball(ctx, x + tiltEff * 14, headY, topR, 1.8, lightZone, topCracks, flash, healGlow);
       } else {
-        this._drawSnowball(ctx, x + sm.tilt * 10, headY, headR, 1.2, lightZone, headCracks, flash);
+        this._drawSnowball(ctx, x + tiltEff * 10, headY, headR, 1.2, lightZone, headCracks, flash, healGlow);
       }
 
-      const headX = x + sm.tilt * (topR > 0 ? 14 : 10);
+      const headX = x + tiltEff * (topR > 0 ? 14 : 10);
 
       // 몸통 까만 단추 3개
       ctx.fillStyle = "#141923";
@@ -2196,7 +2527,17 @@
         const b = this.placedBalls[i];
         const shakeMag = (b.hitShake || 0) * 4.0;
         const bx = b.u * this.width + (shakeMag > 0.05 ? Math.sin((time || 0) * 70 + i) * shakeMag : 0);
-        this._drawSnowball(ctx, bx, b.y, b.radius, b.angle, lightZone, b.cracks, b.hitFlash);
+        this._drawSnowball(ctx, bx, b.y, b.radius, b.angle, lightZone, b.cracks, b.hitFlash, b.healGlow);
+      }
+
+      // 3-1. 손으로 들어 올린 눈사람 렌더링
+      if (this.draggingSnowman) {
+        const drag = this.draggingSnowman;
+        this._drawSnowman(ctx, drag.snowman, time || 0, lightZone, {
+          x: drag.x,
+          baseY: drag.baseY,
+          sway: drag.sway
+        });
       }
 
       // 4. 던져져 비행 중인 눈덩이 렌더링
