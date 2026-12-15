@@ -1,0 +1,5 @@
+# 에이전트 스킬 및 로컬 임시 파일
+.agents/
+skills-lock.json
+.DS_Store
+Thumbs.db

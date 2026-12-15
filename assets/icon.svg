@@ -1,0 +1,46 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128">
+  <defs>
+    <radialGradient id="bg-glow" cx="50%" cy="45%" r="60%">
+      <stop offset="0%" stop-color="#1d2f54" />
+      <stop offset="65%" stop-color="#0b132b" />
+      <stop offset="100%" stop-color="#050811" />
+    </radialGradient>
+    <radialGradient id="warm-halo" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#ffd599" stop-opacity="0.45" />
+      <stop offset="60%" stop-color="#ffaa44" stop-opacity="0.12" />
+      <stop offset="100%" stop-color="#ffaa44" stop-opacity="0" />
+    </radialGradient>
+  </defs>
+
+  <!-- 밤하늘 배경 -->
+  <rect width="128" height="128" rx="28" fill="url(#bg-glow)" />
+
+  <!-- 은은한 달빛/가로등 후광 -->
+  <circle cx="64" cy="64" r="46" fill="url(#warm-halo)" />
+
+  <!-- 눈송이 결정체 (은빛 + 따뜻한 하이라이트) -->
+  <g stroke="#e8f1ff" stroke-width="4" stroke-linecap="round" stroke-linejoin="round" fill="none">
+    <!-- 수직/수평/대각선 6갈래 축 -->
+    <line x1="64" y1="24" x2="64" y2="104" />
+    <line x1="29.36" y1="44" x2="98.64" y2="84" />
+    <line x1="29.36" y1="84" x2="98.64" y2="44" />
+
+    <!-- 가지 끝 V자 디테일 -->
+    <polyline points="55,34 64,43 73,34" />
+    <polyline points="55,94 64,85 73,94" />
+
+    <polyline points="35,54 46,54 41,43" />
+    <polyline points="93,74 82,74 87,85" />
+
+    <polyline points="41,85 46,74 35,74" />
+    <polyline points="87,43 82,54 93,54" />
+  </g>
+
+  <!-- 중심 보석 같은 따뜻한 빛점 -->
+  <circle cx="64" cy="64" r="6" fill="#fff3d6" />
+  <!-- 주변 작은 눈송이 점들 -->
+  <circle cx="28" cy="28" r="2.2" fill="#cfe2ff" opacity="0.7" />
+  <circle cx="99" cy="30" r="1.8" fill="#ffe4b8" opacity="0.75" />
+  <circle cx="24" cy="94" r="1.6" fill="#cfe2ff" opacity="0.55" />
+  <circle cx="102" cy="96" r="2.4" fill="#cfe2ff" opacity="0.65" />
+</svg>

@@ -1,0 +1,291 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="theme-color" content="#04070d" />
+  <meta name="description" content="장작불처럼 화면에 켜두고 고요히 바라보는 겨울 밤 풍경, 눈멍(SnowGaze)" />
+  <title>눈멍 — SnowGaze</title>
+  <link rel="icon" type="image/svg+xml" href="./assets/icon.svg" />
+  <link rel="manifest" href="./manifest.json" />
+  <link rel="stylesheet" href="./style.css" />
+</head>
+<body>
+  <!-- 전체화면 눈 내림 캔버스 (최초 로드 1회 부드러운 페이드 인) -->
+  <canvas id="snow-canvas" class="canvas-reveal" aria-label="눈 내리는 풍경 캔버스"></canvas>
+
+  <!-- 우측 상단 미니멀 세리프 시계 & 장면 서명 -->
+  <aside id="minimal-clock" aria-label="현재 시각과 풍경">
+    <div id="clock-time">00:00</div>
+    <div id="clock-date">12월 15일 화요일</div>
+    <div id="clock-scene-name">밤의 가로등</div>
+  </aside>
+
+  <!-- 첫 진입 시 한 줄 안내 (잠시 후 자동 소멸) -->
+  <div id="audio-hint" role="status">
+    화면을 클릭하거나 M 키를 눌러 겨울 바람 소리를 켜보세요
+  </div>
+
+  <!-- 수면 타이머 페이드아웃 및 종료 화면 -->
+  <div id="sleep-fade-overlay" aria-hidden="true">
+    <div id="sleep-ended-card">
+      <p class="sleep-message">편안한 밤 되세요</p>
+      <p class="sleep-submessage">설정한 수면 타이머가 종료되었습니다</p>
+      <button type="button" id="sleep-wake-btn" class="ui-btn ui-btn-outline">다시 눈멍하기</button>
+    </div>
+  </div>
+
+  <!-- 하단 중앙 플로팅 iOS 리퀴드 글래스 UI 컨테이너 -->
+  <div id="ui-container">
+    <!-- 중앙 플로팅 리퀴드 글래스 설정 패널 (제어 콘솔 위로 펼쳐짐) -->
+    <aside id="settings-panel" class="liquid-glass" role="dialog" aria-modal="false" aria-labelledby="sheet-title" aria-describedby="sheet-desc" hidden>
+      <header class="sheet-header">
+        <div class="sheet-heading-group">
+          <div class="sheet-title-row">
+            <h2 id="sheet-title" class="sheet-title">환경 설정</h2>
+            <span id="timer-remaining" class="ui-badge" hidden></span>
+          </div>
+          <p id="sheet-desc" class="sheet-description">풍경과 눈발, 겨울 소리를 원하는 대로 맞춥니다</p>
+        </div>
+        <button type="button" id="settings-close-btn" class="sheet-close-btn" aria-label="설정 창 닫기" title="닫기 (Esc)">
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <line x1="18" y1="6" x2="6" y2="18" />
+            <line x1="6" y1="6" x2="18" y2="18" />
+          </svg>
+        </button>
+      </header>
+
+      <div class="sheet-body">
+        <!-- 1. 풍경 ToggleGroup -->
+        <fieldset class="ui-fieldset">
+          <legend class="ui-legend">풍경</legend>
+          <div class="theme-toggle-group" role="radiogroup" aria-label="배경 풍경 선택">
+            <button type="button" class="theme-btn active" role="radio" aria-checked="true" data-theme="streetlight">
+              <span class="theme-btn-title">밤의 가로등</span>
+              <span class="theme-btn-sub">따뜻한 나트륨등 아래 눈발</span>
+            </button>
+            <button type="button" class="theme-btn" role="radio" aria-checked="false" data-theme="window">
+              <span class="theme-btn-title">겨울 창가</span>
+              <span class="theme-btn-sub">성에 낀 창틀 너머 마을</span>
+            </button>
+            <button type="button" class="theme-btn" role="radio" aria-checked="false" data-theme="forest">
+              <span class="theme-btn-title">설산 숲</span>
+              <span class="theme-btn-sub">달빛 침엽수와 오두막 연기</span>
+            </button>
+            <button type="button" class="theme-btn" role="radio" aria-checked="false" data-theme="minimal">
+              <span class="theme-btn-title">미니멀 다크</span>
+              <span class="theme-btn-sub">깊은 밤 오직 눈송이만</span>
+            </button>
+          </div>
+        </fieldset>
+
+        <div class="ui-separator" role="separator"></div>
+
+        <!-- 2. 눈과 바람 (2열 배치) -->
+        <fieldset class="ui-fieldset">
+          <legend class="ui-legend">눈과 바람</legend>
+          <div class="ui-field-grid-2">
+            <label class="ui-field" for="snow-amount">
+              <span class="ui-field-header">
+                <span class="ui-field-label">눈의 양</span>
+                <span id="snow-amount-value" class="ui-field-value">55</span>
+              </span>
+              <input type="range" id="snow-amount" class="ui-slider" min="10" max="100" value="55" />
+            </label>
+
+            <label class="ui-field" for="wind-strength">
+              <span class="ui-field-header">
+                <span class="ui-field-label">바람 세기</span>
+                <span id="wind-strength-value" class="ui-field-value">28</span>
+              </span>
+              <input type="range" id="wind-strength" class="ui-slider" min="0" max="100" value="28" />
+            </label>
+          </div>
+
+          <div class="ui-field-grid-2">
+            <label class="ui-field" for="snow-accum-speed">
+              <span class="ui-field-header">
+                <span class="ui-field-label">눈 쌓임 속도</span>
+                <span id="snow-accum-speed-value" class="ui-field-value">1.0x</span>
+              </span>
+              <input type="range" id="snow-accum-speed" class="ui-slider" min="20" max="500" step="10" value="100" />
+            </label>
+
+            <div class="ui-field">
+              <span class="ui-field-header">
+                <span class="ui-field-label">바람 방향</span>
+              </span>
+              <div class="wind-dir-group" role="radiogroup" aria-label="바람 방향 선택">
+                <button type="button" class="wind-dir-btn" role="radio" aria-checked="false" data-wind-dir="left">← 왼쪽</button>
+                <button type="button" class="wind-dir-btn active" role="radio" aria-checked="true" data-wind-dir="right">오른쪽 →</button>
+              </div>
+            </div>
+          </div>
+        </fieldset>
+
+        <div class="ui-separator" role="separator"></div>
+
+        <!-- 3. 겨울 소리 (2열 배치) -->
+        <fieldset class="ui-fieldset">
+          <legend class="ui-legend">겨울 소리</legend>
+          <div class="ui-field-grid-2">
+            <label class="ui-field" for="wind-volume">
+              <span class="ui-field-header">
+                <span class="ui-field-label">겨울 바람 소리</span>
+                <span id="wind-volume-value" class="ui-field-value">55%</span>
+              </span>
+              <input type="range" id="wind-volume" class="ui-slider" min="0" max="100" value="55" />
+            </label>
+
+            <label class="ui-field" for="fire-volume">
+              <span class="ui-field-header">
+                <span class="ui-field-label">장작 타는 소리</span>
+                <span id="fire-volume-value" class="ui-field-value">25%</span>
+              </span>
+              <input type="range" id="fire-volume" class="ui-slider" min="0" max="100" value="25" />
+            </label>
+          </div>
+        </fieldset>
+
+        <div class="ui-separator" role="separator"></div>
+
+        <!-- 4. 화면 및 반응 Switch 행 -->
+        <fieldset class="ui-fieldset">
+          <legend class="ui-legend">화면 및 반응</legend>
+          <div class="switch-list">
+            <label class="switch-row" for="toggle-accumulation">
+              <span class="switch-text">
+                <span class="switch-title">바닥 눈 쌓임</span>
+                <span class="switch-desc">화면 아래쪽에 눈이 소복이 쌓입니다</span>
+              </span>
+              <input type="checkbox" id="toggle-accumulation" class="ui-switch" role="switch" aria-checked="true" checked />
+            </label>
+
+            <label class="switch-row" for="toggle-clock">
+              <span class="switch-text">
+                <span class="switch-title">미니멀 시계 표시</span>
+                <span class="switch-desc">우측 상단에 현재 시각을 은은하게 띄웁니다</span>
+              </span>
+              <input type="checkbox" id="toggle-clock" class="ui-switch" role="switch" aria-checked="true" checked />
+            </label>
+
+            <label class="switch-row" for="toggle-mouse">
+              <span class="switch-text">
+                <span class="switch-title">마우스 기류 반응</span>
+                <span class="switch-desc">커서로 눈을 흩날리고 드래그해 퍼올려 던집니다</span>
+              </span>
+              <input type="checkbox" id="toggle-mouse" class="ui-switch" role="switch" aria-checked="true" checked />
+            </label>
+          </div>
+
+          <div class="fieldset-action">
+            <button type="button" id="clear-snow-btn" class="ui-btn ui-btn-outline ui-btn-sm">쌓인 눈 비우기</button>
+          </div>
+        </fieldset>
+
+        <div class="ui-separator" role="separator"></div>
+
+        <!-- 5. 수면 타이머 ToggleGroup -->
+        <fieldset class="ui-fieldset">
+          <legend class="ui-legend">수면 타이머</legend>
+          <div class="timer-toggle-group" role="radiogroup" aria-label="수면 타이머 선택">
+            <button type="button" class="timer-btn active" role="radio" aria-checked="true" data-minutes="0">꺼짐</button>
+            <button type="button" class="timer-btn" role="radio" aria-checked="false" data-minutes="15">15분</button>
+            <button type="button" class="timer-btn" role="radio" aria-checked="false" data-minutes="30">30분</button>
+            <button type="button" class="timer-btn" role="radio" aria-checked="false" data-minutes="60">1시간</button>
+            <button type="button" class="timer-btn" role="radio" aria-checked="false" data-minutes="120">2시간</button>
+          </div>
+          <p class="ui-field-description">종료 30초 전부터 화면과 소리가 서서히 잦아듭니다.</p>
+        </fieldset>
+      </div>
+
+      <footer class="sheet-footer" aria-label="키보드 단축키">
+        <span class="shortcut-chip"><kbd>Space</kbd><span>정지</span></span>
+        <span class="shortcut-chip"><kbd>M</kbd><span>소리</span></span>
+        <span class="shortcut-chip"><kbd>F</kbd><span>전체화면</span></span>
+        <span class="shortcut-chip"><kbd>1-4</kbd><span>풍경</span></span>
+        <span class="shortcut-chip"><kbd>H</kbd><span>숨김</span></span>
+      </footer>
+    </aside>
+
+    <!-- 하단 중앙 플로팅 iOS 리퀴드 글래스 제어 콘솔 -->
+    <nav id="control-bar" class="liquid-glass" aria-label="눈멍 빠른 제어">
+      <button type="button" id="theme-cycle-btn" class="dock-btn dock-btn-theme" title="풍경 전환 (숫자키 1~4)">
+        <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M12 2v20M4.93 4.93l14.14 14.14M2 12h20M4.93 19.07L19.07 4.93" />
+        </svg>
+        <span id="current-theme-label" class="dock-label">밤의 가로등</span>
+      </button>
+
+      <div class="dock-separator" role="separator" aria-orientation="vertical"></div>
+
+      <button type="button" id="sound-toggle-btn" class="dock-btn dock-toggle" aria-pressed="false" title="겨울 소리 켜기 또는 끄기 (M)">
+        <svg id="sound-icon-off" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5" />
+          <line x1="22" y1="9" x2="16" y2="15" />
+          <line x1="16" y1="9" x2="22" y2="15" />
+        </svg>
+        <svg id="sound-icon-on" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" hidden>
+          <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5" />
+          <path d="M15.54 8.46a5 5 0 0 1 0 7.07" />
+          <path d="M19.07 4.93a10 10 0 0 1 0 14.14" />
+        </svg>
+        <span id="sound-status-label" class="dock-label">소리 꺼짐</span>
+        <span class="sound-eq" aria-hidden="true"><span></span><span></span><span></span></span>
+        <span class="toggle-dot" aria-hidden="true"></span>
+      </button>
+
+      <button type="button" id="pause-btn" class="dock-btn dock-toggle is-on" aria-pressed="true" title="눈 내림 멈추기 또는 재개 (Space)" aria-label="눈 내림 재생 또는 일시정지">
+        <svg id="pause-icon" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <rect x="6" y="4" width="4" height="16" rx="1" />
+          <rect x="14" y="4" width="4" height="16" rx="1" />
+        </svg>
+        <svg id="play-icon" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" hidden>
+          <polygon points="6 4 20 12 6 20 6 4" />
+        </svg>
+        <span id="pause-status-label" class="dock-label">재생 중</span>
+        <span class="toggle-dot" aria-hidden="true"></span>
+      </button>
+
+      <button type="button" id="fullscreen-btn" class="dock-btn dock-toggle" aria-pressed="false" title="전체화면 전환 (F)" aria-label="전체화면 전환">
+        <svg id="fs-enter-icon" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <polyline points="15 3 21 3 21 9" />
+          <polyline points="9 21 3 21 3 15" />
+          <line x1="21" y1="3" x2="14" y2="10" />
+          <line x1="3" y1="21" x2="10" y2="14" />
+        </svg>
+        <svg id="fs-exit-icon" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" hidden>
+          <polyline points="4 14 10 14 10 20" />
+          <polyline points="20 10 14 10 14 4" />
+          <line x1="14" y1="10" x2="21" y2="3" />
+          <line x1="3" y1="21" x2="10" y2="14" />
+        </svg>
+        <span id="fullscreen-status-label" class="dock-label">전체화면</span>
+        <span class="toggle-dot" aria-hidden="true"></span>
+      </button>
+
+      <button type="button" id="settings-toggle-btn" class="dock-btn dock-btn-settings" title="환경 설정 열기" aria-label="환경 설정 열기 또는 닫기" aria-expanded="false" aria-controls="settings-panel">
+        <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <line x1="4" y1="21" x2="4" y2="14" />
+          <line x1="4" y1="10" x2="4" y2="3" />
+          <line x1="12" y1="21" x2="12" y2="12" />
+          <line x1="12" y1="8" x2="12" y2="3" />
+          <line x1="20" y1="21" x2="20" y2="16" />
+          <line x1="20" y1="12" x2="20" y2="3" />
+          <line x1="1" y1="14" x2="7" y2="14" />
+          <line x1="9" y1="8" x2="15" y2="8" />
+          <line x1="17" y1="16" x2="23" y2="16" />
+        </svg>
+        <span class="dock-label">설정</span>
+      </button>
+    </nav>
+  </div>
+
+  <!-- file:// 로컬 실행과 정적 웹 호스팅 모두 호환되는 순서별 스크립트 로드 -->
+  <script defer src="./src/scenes.js"></script>
+  <script defer src="./src/snowEngine.js"></script>
+  <script defer src="./src/audioEngine.js"></script>
+  <script defer src="./src/ui.js"></script>
+  <script defer src="./src/main.js"></script>
+</body>
+</html>
