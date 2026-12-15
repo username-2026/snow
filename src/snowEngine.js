@@ -368,11 +368,11 @@
 
       if (isActive) {
         this.pointerHistory.push({ x: x, y: y, t: now });
-        const cutoff = now - 110;
+        const cutoff = now - 130;
         while (this.pointerHistory.length > 0 && this.pointerHistory[0].t < cutoff) {
           this.pointerHistory.shift();
         }
-        if (this.pointerHistory.length > 10) {
+        if (this.pointerHistory.length > 14) {
           this.pointerHistory.shift();
         }
       } else {
@@ -381,21 +381,69 @@
     }
 
     /**
-     * 최근 약 110ms 포인터 이력을 바탕으로 스냅 투척 속도 계산
+     * 투포환 투척 방식: 마우스를 놓는 순간의 접선 방향 속도와 가속도를 바탕으로 발사 속도 계산
      */
     _getThrowVelocity() {
-      if (this.pointerHistory.length >= 2) {
-        const first = this.pointerHistory[0];
-        const last = this.pointerHistory[this.pointerHistory.length - 1];
-        const dtSec = Math.max(0.016, (last.t - first.t) / 1000);
-        const vx = Math.max(-1100, Math.min(1100, (last.x - first.x) / dtSec));
-        const vy = Math.max(-1100, Math.min(1100, (last.y - first.y) / dtSec));
-        return { vx: vx, vy: vy };
+      if (this.pointerHistory.length < 2) {
+        return {
+          vx: this.pointer.vx,
+          vy: this.pointer.vy
+        };
       }
-      return {
-        vx: this.pointer.vx,
-        vy: this.pointer.vy
-      };
+
+      const now = performance.now();
+      let endIdx = this.pointerHistory.length - 1;
+      if (now - this.pointerHistory[endIdx].t > 120) {
+        return { vx: 0, vy: 0 };
+      }
+
+      // 놓기 직전 24ms 이내 1.5px 미만의 미세 정지 샘플 1개는 방향 왜곡 방지를 위해 무시
+      if (endIdx >= 2) {
+        const last = this.pointerHistory[endIdx];
+        const prev = this.pointerHistory[endIdx - 1];
+        if (Math.hypot(last.x - prev.x, last.y - prev.y) < 1.5 && last.t - prev.t < 24) {
+          endIdx--;
+        }
+      }
+
+      const pEnd = this.pointerHistory[endIdx];
+      let midIdx = endIdx - 1;
+      while (midIdx > 0 && pEnd.t - this.pointerHistory[midIdx].t < 28) {
+        midIdx--;
+      }
+
+      const pMid = this.pointerHistory[midIdx];
+      const recentDt = Math.max(0.016, (pEnd.t - pMid.t) / 1000);
+      const recentVx = (pEnd.x - pMid.x) / recentDt;
+      const recentVy = (pEnd.y - pMid.y) / recentDt;
+      const recentSpeed = Math.hypot(recentVx, recentVy);
+
+      // 직전 구간 대비 속도가 빨라지고 있으면 가속도 보너스 부여
+      let accelBoost = 1;
+      if (midIdx > 0) {
+        let earlyIdx = midIdx - 1;
+        while (earlyIdx > 0 && pMid.t - this.pointerHistory[earlyIdx].t < 28) {
+          earlyIdx--;
+        }
+        const pEarly = this.pointerHistory[earlyIdx];
+        const prevDt = Math.max(0.016, (pMid.t - pEarly.t) / 1000);
+        const prevSpeed = Math.hypot((pMid.x - pEarly.x) / prevDt, (pMid.y - pEarly.y) / prevDt);
+        accelBoost = 1 + Math.min(0.45, Math.max(0, recentSpeed - prevSpeed) / 900);
+      }
+
+      const staleMs = now - pEnd.t;
+      const freshness = staleMs > 45 ? Math.max(0.2, 1 - (staleMs - 45) / 90) : 1;
+
+      let vx = recentVx * accelBoost * freshness;
+      let vy = recentVy * accelBoost * freshness;
+      const speed = Math.hypot(vx, vy);
+      const maxSpeed = 1350;
+      if (speed > maxSpeed) {
+        const scale = maxSpeed / speed;
+        vx *= scale;
+        vy *= scale;
+      }
+      return { vx: vx, vy: vy };
     }
 
     getCurrentWindFactor() {
@@ -1094,24 +1142,6 @@
     }
 
     /**
-     * 새총(슬링샷) 당김 벡터로부터 투척 초기 속도 계산 (예측 궤적/실제 발사 공용)
-     */
-    _getSlingshotVelocity(aim) {
-      const pullX = aim.startX - aim.curX;
-      const pullY = aim.startY - aim.curY;
-      let vx = pullX * 3.6;
-      let vy = pullY * 3.6 - 70;
-      const speed = Math.hypot(vx, vy);
-      const maxSpeed = 1050;
-      if (speed > maxSpeed) {
-        const scale = maxSpeed / speed;
-        vx *= scale;
-        vy *= scale;
-      }
-      return { vx: vx, vy: vy };
-    }
-
-    /**
      * 바닥 위에서 눈덩이를 묵직하게 한 스텝 굴리며 느리게 키우기
      */
     _advanceRollingStep(ball, stepDx, stepDy) {
@@ -1204,14 +1234,16 @@
         return true;
       }
 
-      // 4. 공중 영역에서 드래그 시 눈싸움 새총 조준 시작 (짧은 클릭 시에는 UI 토글 유지)
+      // 4. 공중 영역에서 드래그 시 손에 쥐고 휘둘러 던지기 시작 (짧은 클릭 시에는 UI 토글 유지)
       this.aimThrow = {
         startX: x,
         startY: y,
         curX: x,
         curY: y,
         active: false,
-        radius: 13
+        radius: 13,
+        angle: 0,
+        trail: []
       };
       return true;
     }
@@ -1288,12 +1320,19 @@
         if (!this.rollingBall) return;
       }
 
-      // B. 공중 새총 조준 드래그
+      // B. 공중 손에 쥐고 휘두르기(투포환 스윙)
       if (this.aimThrow) {
-        this.aimThrow.curX = x;
-        this.aimThrow.curY = y;
-        if (!this.aimThrow.active && Math.hypot(x - this.aimThrow.startX, y - this.aimThrow.startY) >= 12) {
-          this.aimThrow.active = true;
+        const aim = this.aimThrow;
+        const dx = x - aim.curX;
+        aim.curX = x;
+        aim.curY = y;
+        aim.angle += dx * 0.03;
+        aim.trail.push({ x: x, y: y });
+        if (aim.trail.length > 6) {
+          aim.trail.shift();
+        }
+        if (!aim.active && Math.hypot(x - aim.startX, y - aim.startY) >= 10) {
+          aim.active = true;
         }
         return;
       }
@@ -1380,23 +1419,27 @@
         return;
       }
 
-      // 2. 공중 새총 조준 처리 (드래그했으면 눈덩이 발사, 제자리 클릭이면 UI 토글 유지)
+      // 2. 공중 손에 쥔 눈덩이 놓는 순간의 가속도·방향으로 투척 (제자리 클릭이면 UI 토글 유지)
       if (this.aimThrow) {
         const aim = this.aimThrow;
         this.aimThrow = null;
         if (aim.active) {
-          const vel = this._getSlingshotVelocity(aim);
+          const vel = this._getThrowVelocity();
+          const launchVx = vel.vx * 1.12;
+          const launchVy = vel.vy * 1.12;
           this.thrownBalls.push({
             mode: "arc",
             age: 0,
             x: aim.curX,
             y: aim.curY,
-            vx: vel.vx,
-            vy: vel.vy,
+            vx: launchVx,
+            vy: launchVy,
             radius: aim.radius,
-            angle: 0
+            angle: aim.angle || 0
           });
-          this._emitSfx("throw", { pan: this._getPointerPan(aim.curX) });
+          if (Math.hypot(vel.vx, vel.vy) > 90) {
+            this._emitSfx("throw", { pan: this._getPointerPan(aim.curX) });
+          }
           this.lastActionConsumedClick = true;
         }
         return;
@@ -1451,21 +1494,22 @@
         }
       }
 
-      // 5. 빠르게 스냅하여 던지기 (포인터 이력 속도 반영)
+      // 5. 마우스를 놓는 순간의 가속도·방향으로 투포환처럼 날리기 (크기에 따른 무게감 적용)
       const flick = this._getThrowVelocity();
       const flickSpeed = Math.hypot(flick.vx, flick.vy);
       const u = Math.max(0.02, Math.min(0.98, ball.x / Math.max(1, this.width)));
       const surfaceY = this._getSnowSurfaceY(u);
       const isLifted = ball.y < surfaceY - ball.radius * 1.15;
+      const massScale = 1.22 - (ball.radius / 44) * 0.28;
 
-      if (ball.radius >= 9 && flickSpeed > 150 && (isLifted || flick.vy < -120)) {
+      if (ball.radius >= 9 && ((isLifted && flickSpeed > 130) || (flickSpeed > 220 && flick.vy < -75))) {
         this.thrownBalls.push({
           mode: "arc",
           age: 0,
           x: ball.x,
           y: ball.y,
-          vx: flick.vx * 1.08,
-          vy: Math.min(-60, flick.vy * 0.95 - 50),
+          vx: flick.vx * massScale,
+          vy: flick.vy * massScale,
           radius: ball.radius,
           angle: ball.angle
         });
@@ -2546,7 +2590,7 @@
         this._drawSnowball(ctx, tb.x, tb.y, tb.radius, tb.angle, lightZone);
       }
 
-      // 5. 현재 좌클릭으로 굴리거나 들고 있는 눈덩이 & 합체 가이드 표시
+      // 5. 현재 좌클릭으로 굴리거나 들고 있는 눈덩이 & 합체/가속 투척 가이드 표시
       if (this.rollingBall) {
         const rb = this.rollingBall;
         if (rb.snappedTarget) {
@@ -2556,36 +2600,65 @@
           ctx.beginPath();
           ctx.arc(tgt.x, tgt.y, rb.radius + 3, 0, Math.PI * 2);
           ctx.stroke();
+        } else {
+          const rbU = Math.max(0, Math.min(1, rb.x / Math.max(1, this.width)));
+          const rbSurfaceY = this._getSnowSurfaceY(rbU);
+          if (rb.radius >= 9 && rb.y < rbSurfaceY - rb.radius * 1.15) {
+            const vel = this._getThrowVelocity();
+            if (Math.hypot(vel.vx, vel.vy) > 130) {
+              const massScale = 1.22 - (rb.radius / 44) * 0.28;
+              const gravity = 460;
+              ctx.fillStyle = "rgba(236, 245, 255, 0.75)";
+              for (let step = 1; step <= 6; step++) {
+                const pt = step * 0.055;
+                const px = rb.x + vel.vx * massScale * pt;
+                const py = rb.y + vel.vy * massScale * pt + 0.5 * gravity * pt * pt;
+                if (py > this.height) break;
+                ctx.globalAlpha = Math.max(0.12, 0.62 - step * 0.08);
+                ctx.beginPath();
+                ctx.arc(px, py, Math.max(1.5, 3.2 - step * 0.25), 0, Math.PI * 2);
+                ctx.fill();
+              }
+              ctx.globalAlpha = 1;
+            }
+          }
         }
         this._drawSnowball(ctx, rb.x, rb.y, rb.radius, rb.angle, lightZone, rb.cracks);
       }
 
-      // 6. 공중 새총 조준 예측 궤적 & 장전된 눈덩이 렌더링
+      // 6. 공중 스윙 투척 궤적 & 쥔 눈덩이 렌더링
       if (this.aimThrow && this.aimThrow.active) {
         const aim = this.aimThrow;
-        const vel = this._getSlingshotVelocity(aim);
-        const gravity = 460;
+        const trail = aim.trail || [];
+        if (trail.length > 0) {
+          ctx.fillStyle = "rgba(230, 242, 255, 0.55)";
+          for (let tIdx = 0; tIdx < trail.length; tIdx++) {
+            const tp = trail[tIdx];
+            const ratio = (tIdx + 1) / trail.length;
+            ctx.globalAlpha = ratio * 0.28;
+            ctx.beginPath();
+            ctx.arc(tp.x, tp.y, aim.radius * (0.28 + ratio * 0.35), 0, Math.PI * 2);
+            ctx.fill();
+          }
+        }
 
-        ctx.strokeStyle = "rgba(230, 242, 255, 0.32)";
-        ctx.lineWidth = 1.5;
-        ctx.beginPath();
-        ctx.moveTo(aim.startX, aim.startY);
-        ctx.lineTo(aim.curX, aim.curY);
-        ctx.stroke();
-
-        ctx.fillStyle = "rgba(236, 245, 255, 0.85)";
-        for (let step = 1; step <= 10; step++) {
-          const pt = step * 0.065;
-          const px = aim.curX + vel.vx * pt;
-          const py = aim.curY + vel.vy * pt + 0.5 * gravity * pt * pt;
-          if (py > this.height) break;
-          ctx.globalAlpha = Math.max(0.14, 0.76 - step * 0.06);
-          ctx.beginPath();
-          ctx.arc(px, py, Math.max(1.8, 3.8 - step * 0.18), 0, Math.PI * 2);
-          ctx.fill();
+        const vel = this._getThrowVelocity();
+        if (Math.hypot(vel.vx, vel.vy) > 110) {
+          const gravity = 460;
+          ctx.fillStyle = "rgba(236, 245, 255, 0.85)";
+          for (let step = 1; step <= 6; step++) {
+            const pt = step * 0.055;
+            const px = aim.curX + vel.vx * 1.12 * pt;
+            const py = aim.curY + vel.vy * 1.12 * pt + 0.5 * gravity * pt * pt;
+            if (py > this.height) break;
+            ctx.globalAlpha = Math.max(0.14, 0.68 - step * 0.09);
+            ctx.beginPath();
+            ctx.arc(px, py, Math.max(1.6, 3.4 - step * 0.26), 0, Math.PI * 2);
+            ctx.fill();
+          }
         }
         ctx.globalAlpha = 1;
-        this._drawSnowball(ctx, aim.curX, aim.curY, aim.radius, 0, lightZone);
+        this._drawSnowball(ctx, aim.curX, aim.curY, aim.radius, aim.angle || 0, lightZone);
       }
 
       // 7. 부서지며 튀는 눈 파편(조각) 렌더링
