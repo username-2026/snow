@@ -3,9 +3,13 @@
 
   const SnowGaze = (global.SnowGaze = global.SnowGaze || {});
 
+  const FIRE_AUDIO_SRC = "./u_d3475dm30o-fire-sound-222359.mp3";
+  const FIRE_CROSSFADE_SEC = 5.0;
+  const FIRE_LOOP_START_OFFSET = 0.5;
+  const FIRE_TICK_MS = 50;
+
   /**
-   * Web Audio API 기반 다층 입체 겨울 밤바람 & 벽난로 장작불 ASMR 합성 엔진
-   * 외부 음원 파일 없이 실시간으로 유기적인 공간감과 물리적 질감을 생성한다.
+   * 겨울 밤바람(Web Audio API 다층 합성) & 모닥불(실제 MP3 듀얼 덱 Equal-Power 심리스 루프) 엔진
    */
   class AudioEngine {
     constructor() {
@@ -21,7 +25,7 @@
       this.theme = "streetlight";
       this.windToneScale = 1.0;
 
-      // 마스터 및 잔향 버스
+      // 마스터 및 잔향 버스 (겨울 밤바람용)
       this.preMaster = null;
       this.reverbSend = null;
       this.masterGain = null;
@@ -37,26 +41,23 @@
       this.windAirFilter = null;
       this.windAirGain = null;
 
-      // 장작불 레이어 노드
-      this.fireBus = null;
-      this.fireRumbleGain = null;
-      this.fireFlameFilter = null;
-      this.fireFlameGain = null;
-
-      // 이벤트용 공유 버퍼
+      // 공용 노이즈 버퍼 및 돌풍 스케줄러
       this.sharedPinkBuffer = null;
-      this.sharedBrownBuffer = null;
-      this.crackleBuffer = null;
-      this.sizzleBuffer = null;
-
-      // 동적 이벤트 스케줄러 타이머
-      this.fireTimerId = null;
       this.gustTimerId = null;
-      this.subTimerIds = [];
+
+      // 모닥불 MP3 듀얼 덱 크로스페이드 상태
+      this.fireDecks = [];
+      this.fireDecksReady = false;
+      this.activeFireDeck = 0;
+      this.isCrossfading = false;
+      this.fireMasterEnvelope = 0;
+      this.fireTargetEnvelope = 0;
+      this.fireEnvelopeRate = 1 / 0.8;
+      this.fireTickTimerId = null;
     }
 
     /**
-     * 사용자 제스처 시점에 오디오 컨텍스트 및 다층 합성 그래프 초기화
+     * 사용자 제스처 시점에 오디오 컨텍스트 및 바람 합성 그래프 초기화
      */
     _ensureContext() {
       if (this.initialized) return true;
@@ -70,7 +71,6 @@
         return false;
       }
 
-      // 마스터 게인 & 피크 방지 소프트 컴프레서
       this.masterGain = this.ctx.createGain();
       this.masterGain.gain.value = 0;
 
@@ -81,13 +81,8 @@
       this._setupReverbBus();
       this._connectOutputChain();
 
-      // 공용 심리스 노이즈 버퍼 미리 생성
       this.sharedPinkBuffer = this._createNoiseBuffer(8, "pink");
-      this.sharedBrownBuffer = this._createNoiseBuffer(7, "brown");
-
       this._setupWindLayers();
-      this._setupFireLayers();
-      this._prepareFireEventBuffers();
 
       this.initialized = true;
       this._applyThemeTone(this.theme);
@@ -95,7 +90,220 @@
     }
 
     /**
-     * 따뜻한 실내/야외 깊이감을 주는 0.45초 스테레오 임펄스 응답 잔향 버스
+     * 스트리밍 HTMLAudioElement 2개로 모닥불 듀얼 덱 구성 (file:// 및 대용량 30분 MP3 안전)
+     */
+    _ensureFireDecks() {
+      if (this.fireDecksReady) return true;
+      if (typeof global.Audio !== "function") return false;
+
+      const self = this;
+      const decks = [0, 1].map(function (deckIndex) {
+        const audio = new global.Audio(FIRE_AUDIO_SRC);
+        audio.preload = "metadata";
+        audio.loop = false;
+        audio.volume = 0;
+
+        // 크로스페이드를 놓친 비정상 종료 시 즉시 대기 덱으로 이어 재생하는 안전 폴백
+        if (typeof audio.addEventListener === "function") {
+          audio.addEventListener("ended", function () {
+            if (self.muted || self.fireVolume <= 0.01) return;
+            if (deckIndex !== self.activeFireDeck) return;
+            self._swapToStandbyDeck();
+          });
+        }
+        return audio;
+      });
+
+      this.fireDecks = decks;
+      this.fireDecksReady = true;
+      this.activeFireDeck = 0;
+      this.isCrossfading = false;
+      return true;
+    }
+
+    _safePlayDeck(deck) {
+      if (!deck || typeof deck.play !== "function") return;
+      try {
+        const res = deck.play();
+        if (res && typeof res.catch === "function") {
+          res.catch(function () {});
+        }
+      } catch (e) {
+        // 자동재생 제한 등 예외 무시
+      }
+    }
+
+    _safePauseDeck(deck, resetTime) {
+      if (!deck) return;
+      try {
+        if (typeof deck.pause === "function") {
+          deck.pause();
+        }
+        deck.volume = 0;
+        if (resetTime) {
+          deck.currentTime = 0;
+        }
+      } catch (e) {
+        // 무시
+      }
+    }
+
+    _safeSetCurrentTime(deck, seconds) {
+      if (!deck) return;
+      try {
+        deck.currentTime = seconds;
+      } catch (e) {
+        // 메타데이터 로드 전 예외 무시
+      }
+    }
+
+    _clamp01(v) {
+      return Math.max(0, Math.min(1, v));
+    }
+
+    /**
+     * 대기 덱으로 즉시 전환 (크로스페이드 완료 또는 ended 안전 폴백 시)
+     */
+    _swapToStandbyDeck() {
+      if (!this.fireDecksReady || this.fireDecks.length < 2) return;
+      const oldIdx = this.activeFireDeck;
+      const nextIdx = 1 - oldIdx;
+      const oldDeck = this.fireDecks[oldIdx];
+      const nextDeck = this.fireDecks[nextIdx];
+
+      this._safePauseDeck(oldDeck, true);
+      this.activeFireDeck = nextIdx;
+      this.isCrossfading = false;
+
+      if (nextDeck.paused) {
+        const dur = nextDeck.duration;
+        const offset = Number.isFinite(dur) && dur > 15 ? FIRE_LOOP_START_OFFSET : 0;
+        this._safeSetCurrentTime(nextDeck, offset);
+        this._safePlayDeck(nextDeck);
+      }
+    }
+
+    _startFirePlayback() {
+      if (!this._ensureFireDecks()) return;
+      const activeDeck = this.fireDecks[this.activeFireDeck];
+      if (activeDeck && activeDeck.paused) {
+        this._safePlayDeck(activeDeck);
+      }
+      this.fireTargetEnvelope = 1;
+      this.fireEnvelopeRate = 1 / 0.8;
+      this._startFireTick();
+    }
+
+    _fadeOutAndStopFire() {
+      if (!this.fireDecksReady) return;
+      this.fireTargetEnvelope = 0;
+      this.fireEnvelopeRate = 1 / 0.45;
+      if (this.fireMasterEnvelope <= 0.001) {
+        this._pauseAllFireDecks();
+      } else {
+        this._startFireTick();
+      }
+    }
+
+    _pauseAllFireDecks() {
+      this._stopFireTick();
+      this.isCrossfading = false;
+      this.fireMasterEnvelope = 0;
+      for (let i = 0; i < this.fireDecks.length; i++) {
+        this._safePauseDeck(this.fireDecks[i], false);
+      }
+    }
+
+    _startFireTick() {
+      if (this.fireTickTimerId !== null) return;
+      this.fireTickTimerId = global.setInterval(() => {
+        this._tickFireLoop(FIRE_TICK_MS / 1000);
+      }, FIRE_TICK_MS);
+      // 즉시 1회 반영
+      this._tickFireLoop(0);
+    }
+
+    _stopFireTick() {
+      if (this.fireTickTimerId !== null) {
+        global.clearInterval(this.fireTickTimerId);
+        this.fireTickTimerId = null;
+      }
+    }
+
+    /**
+     * 매 50ms마다 모닥불 마스터 페이드와 5초 Equal-Power 크로스페이드 루프 갱신
+     */
+    _tickFireLoop(dtSec) {
+      if (!this.fireDecksReady || this.fireDecks.length < 2) return;
+
+      // 1. 마스터 엔벨로프 부드러운 페이드 인/아웃 보간
+      if (dtSec > 0) {
+        const diff = this.fireTargetEnvelope - this.fireMasterEnvelope;
+        const step = this.fireEnvelopeRate * dtSec;
+        if (Math.abs(diff) <= step) {
+          this.fireMasterEnvelope = this.fireTargetEnvelope;
+        } else {
+          this.fireMasterEnvelope += diff > 0 ? step : -step;
+        }
+      }
+
+      const shouldStop = this.fireTargetEnvelope === 0 && this.fireMasterEnvelope <= 0.001;
+      if (shouldStop) {
+        this._pauseAllFireDecks();
+        return;
+      }
+
+      const activeIdx = this.activeFireDeck;
+      const standbyIdx = 1 - activeIdx;
+      const activeDeck = this.fireDecks[activeIdx];
+      const standbyDeck = this.fireDecks[standbyIdx];
+
+      const dur = activeDeck.duration;
+      const curTime = activeDeck.currentTime || 0;
+      const canCrossfade =
+        Number.isFinite(dur) &&
+        dur > FIRE_CROSSFADE_SEC * 2 &&
+        !activeDeck.paused;
+
+      let outGain = 1;
+      let inGain = 0;
+
+      if (canCrossfade) {
+        const remaining = dur - curTime;
+        if (remaining <= FIRE_CROSSFADE_SEC) {
+          // 5초 전 도달 시 대기 덱을 초반 오프셋부터 시작해 Equal-Power 교차 페이드
+          if (!this.isCrossfading) {
+            this.isCrossfading = true;
+            const offset = dur > 15 ? FIRE_LOOP_START_OFFSET : 0;
+            this._safeSetCurrentTime(standbyDeck, offset);
+            standbyDeck.volume = 0;
+            this._safePlayDeck(standbyDeck);
+          }
+
+          const progress = this._clamp01((FIRE_CROSSFADE_SEC - remaining) / FIRE_CROSSFADE_SEC);
+          outGain = Math.cos(progress * Math.PI * 0.5);
+          inGain = Math.sin(progress * Math.PI * 0.5);
+
+          if (progress >= 0.99 || remaining <= 0.12) {
+            this._swapToStandbyDeck();
+            const level = this._clamp01(
+              this.fireVolume * this.fadeMultiplier * this.fireMasterEnvelope
+            );
+            this.fireDecks[this.activeFireDeck].volume = level;
+            return;
+          }
+        }
+      }
+
+      const targetFireLevel = this._clamp01(
+        this.fireVolume * this.fadeMultiplier * this.fireMasterEnvelope
+      );
+      activeDeck.volume = this._clamp01(targetFireLevel * outGain);
+      standbyDeck.volume = this.isCrossfading ? this._clamp01(targetFireLevel * inGain) : 0;
+    }
+
+    /**
+     * 따뜻한 야외/실내 깊이감을 주는 0.45초 스테레오 임펄스 응답 잔향 버스
      */
     _setupReverbBus() {
       if (typeof this.ctx.createConvolver !== "function") return;
@@ -111,7 +319,6 @@
             const t = i / length;
             const env = Math.pow(1 - t, 2.8);
             const white = (Math.random() * 2 - 1) * env;
-            // 고역이 부드럽게 감쇠되는 따뜻한 공간 반사
             lp = lp * 0.72 + white * 0.28;
             data[i] = lp * 0.55;
           }
@@ -136,9 +343,6 @@
       }
     }
 
-    /**
-     * 마스터 출력에 소프트 컴프레서 연결 (미지원 시 직결 폴백)
-     */
     _connectOutputChain() {
       if (typeof this.ctx.createDynamicsCompressor === "function") {
         try {
@@ -152,15 +356,12 @@
           comp.connect(this.ctx.destination);
           return;
         } catch (e) {
-          // 폴백 직결
+          // 직결 폴백
         }
       }
       this.masterGain.connect(this.ctx.destination);
     }
 
-    /**
-     * 심리스 루프용 스테레오 노이즈 버퍼 생성 ("pink" | "brown" | "hybrid")
-     */
     _createNoiseBuffer(seconds, mode) {
       const sampleRate = this.ctx.sampleRate;
       const length = Math.floor(sampleRate * seconds);
@@ -195,7 +396,6 @@
           }
         }
 
-        // 루프 경계 이음새 제거용 크로스페이드
         for (let i = 0; i < fadeSamples; i++) {
           const t = i / fadeSamples;
           const tailIdx = length - fadeSamples + i;
@@ -206,9 +406,6 @@
       return buffer;
     }
 
-    /**
-     * 패너 연결 헬퍼 (StereoPanner 미지원 브라우저 안전 처리)
-     */
     _connectWithPan(node, panValue, destination) {
       if (typeof this.ctx.createStereoPanner === "function") {
         const panner = this.ctx.createStereoPanner();
@@ -222,7 +419,7 @@
     }
 
     /**
-     * 1. 겨울 밤바람 3중 레이어 (저역 대기 + 좌/우 공명 하울 + 차가운 공기결)
+     * 겨울 밤바람 3중 레이어 (저역 대기 + 좌/우 공명 하울 + 차가운 공기결)
      */
     _setupWindLayers() {
       this.windBus = this.ctx.createGain();
@@ -231,7 +428,6 @@
 
       const hybridBuffer = this._createNoiseBuffer(8, "hybrid");
 
-      // 레이어 A: 깊은 밤대기 저역 웅성거림
       const bedSrc = this.ctx.createBufferSource();
       bedSrc.buffer = hybridBuffer;
       bedSrc.loop = true;
@@ -258,7 +454,6 @@
       bedSrc.start();
       bedLfo.start();
 
-      // 레이어 B: 좌/우를 스치며 공명하는 겨울 바람결 2채널
       const howlL = this._createHowlChannel(390, 3.6, 0.065, -0.45, 0.17);
       this.windHowlLFilter = howlL.filter;
       this.windHowlLGain = howlL.gain;
@@ -267,7 +462,6 @@
       this.windHowlRFilter = howlR.filter;
       this.windHowlRGain = howlR.gain;
 
-      // 좌우 공명 바람이 천천히 이동하는 패닝 LFO
       if (howlL.panner && howlR.panner) {
         const panLfo = this.ctx.createOscillator();
         panLfo.type = "sine";
@@ -283,7 +477,6 @@
         panLfo.start();
       }
 
-      // 레이어 C: 차가운 겨울 공기/눈가루 고역 질감
       const airSrc = this.ctx.createBufferSource();
       airSrc.buffer = this.sharedPinkBuffer;
       airSrc.loop = true;
@@ -342,148 +535,10 @@
       return { filter: filter, gain: gain, panner: panner };
     }
 
-    /**
-     * 2. 벽난로 장작불 레이어 (깊은 화로 열기 + 일렁이는 불꽃 숨결)
-     */
-    _setupFireLayers() {
-      this.fireBus = this.ctx.createGain();
-      this.fireBus.gain.value = this.fireVolume;
-      this.fireBus.connect(this.preMaster);
-
-      // 레이어 A: 깊은 화로 열기 럼블
-      const rumbleSrc = this.ctx.createBufferSource();
-      rumbleSrc.buffer = this.sharedBrownBuffer;
-      rumbleSrc.loop = true;
-
-      const rumbleFilter = this.ctx.createBiquadFilter();
-      rumbleFilter.type = "lowpass";
-      rumbleFilter.frequency.value = 98;
-      rumbleFilter.Q.value = 0.7;
-
-      this.fireRumbleGain = this.ctx.createGain();
-      this.fireRumbleGain.gain.value = 0.56;
-
-      const rumbleLfo = this.ctx.createOscillator();
-      rumbleLfo.type = "sine";
-      rumbleLfo.frequency.value = 0.34;
-      const rumbleDepth = this.ctx.createGain();
-      rumbleDepth.gain.value = 0.1;
-      rumbleLfo.connect(rumbleDepth);
-      rumbleDepth.connect(this.fireRumbleGain.gain);
-
-      rumbleSrc.connect(rumbleFilter);
-      rumbleFilter.connect(this.fireRumbleGain);
-      this.fireRumbleGain.connect(this.fireBus);
-      rumbleSrc.start();
-      rumbleLfo.start();
-
-      // 레이어 B: 불꽃이 활활 날름거리는 중저역 숨결
-      const flameSrc = this.ctx.createBufferSource();
-      flameSrc.buffer = this.sharedPinkBuffer;
-      flameSrc.loop = true;
-
-      this.fireFlameFilter = this.ctx.createBiquadFilter();
-      this.fireFlameFilter.type = "bandpass";
-      this.fireFlameFilter.frequency.value = 285;
-      this.fireFlameFilter.Q.value = 1.15;
-
-      this.fireFlameGain = this.ctx.createGain();
-      this.fireFlameGain.gain.value = 0.22;
-
-      const flameLfo1 = this.ctx.createOscillator();
-      flameLfo1.type = "sine";
-      flameLfo1.frequency.value = 3.4;
-      const flameDepth1 = this.ctx.createGain();
-      flameDepth1.gain.value = 0.065;
-      flameLfo1.connect(flameDepth1);
-      flameDepth1.connect(this.fireFlameGain.gain);
-
-      const flameLfo2 = this.ctx.createOscillator();
-      flameLfo2.type = "sine";
-      flameLfo2.frequency.value = 5.7;
-      const flameDepth2 = this.ctx.createGain();
-      flameDepth2.gain.value = 48;
-      flameLfo2.connect(flameDepth2);
-      flameDepth2.connect(this.fireFlameFilter.frequency);
-
-      flameSrc.connect(this.fireFlameFilter);
-      this.fireFlameFilter.connect(this.fireFlameGain);
-      this.fireFlameGain.connect(this.fireBus);
-      flameSrc.start();
-      flameLfo1.start();
-      flameLfo2.start();
-    }
-
-    /**
-     * 장작 이벤트용 단발성 노이즈 버퍼 사전 생성
-     */
-    _prepareFireEventBuffers() {
-      const sr = this.ctx.sampleRate;
-
-      // 날카로운 타닥거림 버퍼 (42ms)
-      const crackleLen = Math.floor(sr * 0.042);
-      this.crackleBuffer = this.ctx.createBuffer(1, crackleLen, sr);
-      const crackData = this.crackleBuffer.getChannelData(0);
-      for (let i = 0; i < crackleLen; i++) {
-        const env = Math.pow(1 - i / crackleLen, 2.6);
-        crackData[i] = (Math.random() * 2 - 1) * env;
-      }
-
-      // 수액 시즐링 & 화염 후우웅용 부드러운 0.65초 버퍼
-      const sizzleLen = Math.floor(sr * 0.65);
-      this.sizzleBuffer = this.ctx.createBuffer(1, sizzleLen, sr);
-      const sizData = this.sizzleBuffer.getChannelData(0);
-      for (let i = 0; i < sizzleLen; i++) {
-        sizData[i] = Math.random() * 2 - 1;
-      }
-    }
-
-    /**
-     * 스케줄러: 4종 장작 이벤트(미세 크래클, 나무 스냅, 수액 시즐링, 불길 숨결)
-     */
-    _scheduleFireEvent() {
-      this._stopFireScheduler();
-      if (this.muted || !this.initialized || this.fireVolume <= 0.01) return;
-
-      const nextDelay = 85 + Math.random() * 340;
-      this.fireTimerId = global.setTimeout(() => {
-        if (this.muted || !this.initialized || this.fireVolume <= 0.01) return;
-
-        const roll = Math.random();
-        if (roll < 0.5) {
-          this._triggerFineCrackle();
-          // 32% 확률로 2~3회 연속 타다닥 군집(burst)
-          if (Math.random() < 0.32) {
-            const burstCount = 1 + Math.floor(Math.random() * 2);
-            for (let b = 0; b < burstCount; b++) {
-              const subId = global.setTimeout(() => {
-                if (!this.muted && this.initialized && this.fireVolume > 0.01) {
-                  this._triggerFineCrackle();
-                }
-              }, 24 + b * 36 + Math.random() * 28);
-              this.subTimerIds.push(subId);
-            }
-          }
-        } else if (roll < 0.7) {
-          this._triggerWoodSnap();
-        } else if (roll < 0.88) {
-          this._triggerSapSizzle();
-        } else {
-          this._triggerFlameWhoosh();
-        }
-
-        this._scheduleFireEvent();
-      }, nextDelay);
-    }
-
-    /**
-     * 동적 돌풍 스케줄러 (5~13초마다 바람이 불어왔다 스쳐가는 자연 돌풍)
-     */
     _scheduleWindGust() {
       this._stopGustScheduler();
       if (this.muted || !this.initialized || this.windVolume <= 0.01) return;
 
-      // 블리자드 강풍일수록 더 자주 돌풍이 휘몰아치도록 간격 단축
       const minDelay = this.windIntensity > 0.6 ? 1800 : 4800;
       const spanDelay = this.windIntensity > 0.6 ? 3000 : 7200;
       const nextDelay = minDelay + Math.random() * spanDelay;
@@ -494,17 +549,6 @@
       }, nextDelay);
     }
 
-    _stopFireScheduler() {
-      if (this.fireTimerId !== null) {
-        global.clearTimeout(this.fireTimerId);
-        this.fireTimerId = null;
-      }
-      for (let i = 0; i < this.subTimerIds.length; i++) {
-        global.clearTimeout(this.subTimerIds[i]);
-      }
-      this.subTimerIds.length = 0;
-    }
-
     _stopGustScheduler() {
       if (this.gustTimerId !== null) {
         global.clearTimeout(this.gustTimerId);
@@ -512,145 +556,6 @@
       }
     }
 
-    /**
-     * 장작 이벤트 1: 경쾌하고 맑은 불씨 타닥거림 (2400~6200Hz)
-     */
-    _triggerFineCrackle() {
-      if (!this.ctx || !this.crackleBuffer || this.ctx.state !== "running") return;
-
-      const now = this.ctx.currentTime;
-      const src = this.ctx.createBufferSource();
-      src.buffer = this.crackleBuffer;
-
-      const filter = this.ctx.createBiquadFilter();
-      filter.type = "bandpass";
-      filter.frequency.value = 2400 + Math.random() * 3800;
-      filter.Q.value = 2.4 + Math.random() * 3.2;
-
-      const gain = this.ctx.createGain();
-      const peak = 0.09 + Math.random() * 0.22;
-      const dur = 0.014 + Math.random() * 0.022;
-      gain.gain.setValueAtTime(0.0001, now);
-      gain.gain.exponentialRampToValueAtTime(peak, now + 0.0025);
-      gain.gain.exponentialRampToValueAtTime(0.0001, now + dur);
-
-      src.connect(filter);
-      filter.connect(gain);
-      this._connectWithPan(gain, (Math.random() - 0.5) * 1.1, this.fireBus);
-
-      src.start(now);
-      src.stop(now + dur + 0.01);
-    }
-
-    /**
-     * 장작 이벤트 2: 나무 결이 갈라지며 쪼개지는 묵직한 "딱!" 스냅
-     */
-    _triggerWoodSnap() {
-      if (!this.ctx || !this.crackleBuffer || this.ctx.state !== "running") return;
-
-      const now = this.ctx.currentTime;
-      const pan = (Math.random() - 0.5) * 0.85;
-
-      // 저중역 나무 몸통 울림 (피치 급강하)
-      const osc = this.ctx.createOscillator();
-      osc.type = "triangle";
-      osc.frequency.setValueAtTime(420 + Math.random() * 180, now);
-      osc.frequency.exponentialRampToValueAtTime(95, now + 0.024);
-
-      const oscGain = this.ctx.createGain();
-      oscGain.gain.setValueAtTime(0.0001, now);
-      oscGain.gain.exponentialRampToValueAtTime(0.2 + Math.random() * 0.12, now + 0.002);
-      oscGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.028);
-
-      osc.connect(oscGain);
-      this._connectWithPan(oscGain, pan, this.fireBus);
-      osc.start(now);
-      osc.stop(now + 0.032);
-
-      // 중역 나무 파열음 결합
-      const src = this.ctx.createBufferSource();
-      src.buffer = this.crackleBuffer;
-
-      const filter = this.ctx.createBiquadFilter();
-      filter.type = "bandpass";
-      filter.frequency.value = 1100 + Math.random() * 1400;
-      filter.Q.value = 1.8;
-
-      const noiseGain = this.ctx.createGain();
-      noiseGain.gain.setValueAtTime(0.0001, now);
-      noiseGain.gain.exponentialRampToValueAtTime(0.24, now + 0.002);
-      noiseGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.038);
-
-      src.connect(filter);
-      filter.connect(noiseGain);
-      this._connectWithPan(noiseGain, pan, this.fireBus);
-      src.start(now);
-      src.stop(now + 0.045);
-    }
-
-    /**
-     * 장작 이벤트 3: 나무 수액이 끓으며 새어 나오는 "치이익~" 시즐링
-     */
-    _triggerSapSizzle() {
-      if (!this.ctx || !this.sizzleBuffer || this.ctx.state !== "running") return;
-
-      const now = this.ctx.currentTime;
-      const dur = 0.1 + Math.random() * 0.16;
-      const src = this.ctx.createBufferSource();
-      src.buffer = this.sizzleBuffer;
-
-      const filter = this.ctx.createBiquadFilter();
-      filter.type = "bandpass";
-      filter.frequency.value = 3800 + Math.random() * 3400;
-      filter.Q.value = 2.8;
-
-      const gain = this.ctx.createGain();
-      const peak = 0.035 + Math.random() * 0.055;
-      gain.gain.setValueAtTime(0.0001, now);
-      gain.gain.exponentialRampToValueAtTime(peak, now + dur * 0.35);
-      gain.gain.exponentialRampToValueAtTime(0.0001, now + dur);
-
-      src.connect(filter);
-      filter.connect(gain);
-      this._connectWithPan(gain, (Math.random() - 0.5) * 0.9, this.fireBus);
-
-      src.start(now, Math.random() * 0.25, dur + 0.02);
-    }
-
-    /**
-     * 장작 이벤트 4: 불길이 솟아오르는 따뜻한 "후우웅~" 화염 숨결
-     */
-    _triggerFlameWhoosh() {
-      if (!this.ctx || !this.sizzleBuffer || this.ctx.state !== "running") return;
-
-      const now = this.ctx.currentTime;
-      const dur = 0.26 + Math.random() * 0.32;
-      const src = this.ctx.createBufferSource();
-      src.buffer = this.sizzleBuffer;
-
-      const filter = this.ctx.createBiquadFilter();
-      filter.type = "bandpass";
-      filter.frequency.setValueAtTime(180, now);
-      filter.frequency.linearRampToValueAtTime(380 + Math.random() * 140, now + dur * 0.45);
-      filter.frequency.linearRampToValueAtTime(160, now + dur);
-      filter.Q.value = 1.4;
-
-      const gain = this.ctx.createGain();
-      const peak = 0.09 + Math.random() * 0.09;
-      gain.gain.setValueAtTime(0.0001, now);
-      gain.gain.linearRampToValueAtTime(peak, now + dur * 0.4);
-      gain.gain.linearRampToValueAtTime(0.0001, now + dur);
-
-      src.connect(filter);
-      filter.connect(gain);
-      this._connectWithPan(gain, (Math.random() - 0.5) * 0.45, this.fireBus);
-
-      src.start(now, 0, dur + 0.02);
-    }
-
-    /**
-     * 동적 돌풍 이벤트: 3~6초 동안 공명 피치가 스쳐 지나가는 자연 돌풍
-     */
     _triggerWindGust() {
       if (!this.ctx || !this.sharedPinkBuffer || this.ctx.state !== "running") return;
 
@@ -684,9 +589,6 @@
       src.start(now, Math.random() * 2.0, dur + 0.05);
     }
 
-    /**
-     * 테마별 음향 톤 조정 (창가: 실내 유리창 차음 감쇠, 야외: 탁 트인 공명)
-     */
     _applyThemeTone(themeId) {
       if (themeId === "window") {
         this.windToneScale = 0.72;
@@ -710,9 +612,6 @@
       );
     }
 
-    /**
-     * 현재 마스터/개별 게인을 부드럽게 목표치로 램핑
-     */
     _applyGains(rampSeconds) {
       if (!this.initialized || !this.ctx) return;
       const now = this.ctx.currentTime;
@@ -725,9 +624,6 @@
 
       const windTarget = this.windVolume * (0.42 + this.windIntensity * 0.58) * this.windToneScale;
       this.windBus.gain.setTargetAtTime(windTarget, now, 0.28);
-
-      const fireTarget = this.fireVolume * 0.92;
-      this.fireBus.gain.setTargetAtTime(fireTarget, now, 0.2);
     }
 
     /**
@@ -737,26 +633,35 @@
       this.muted = Boolean(nextMuted);
 
       if (!this.muted) {
-        if (!this._ensureContext()) {
+        const windOk = this._ensureContext();
+        const fireOk = this._ensureFireDecks();
+
+        if (!windOk && !fireOk) {
           this.muted = true;
           return false;
         }
-        if (this.ctx.state === "suspended") {
+
+        if (windOk && this.ctx.state === "suspended") {
           try {
             await this.ctx.resume();
           } catch (e) {
-            return false;
+            // 바람 컨텍스트 재개 실패 시에도 모닥불 재생 시도
           }
         }
-        this._applyGains(0.8);
-        this._scheduleFireEvent();
-        this._scheduleWindGust();
+
+        if (windOk) {
+          this._applyGains(0.8);
+          this._scheduleWindGust();
+        }
+        if (fireOk && this.fireVolume > 0.01) {
+          this._startFirePlayback();
+        }
       } else {
-        this._stopFireScheduler();
         this._stopGustScheduler();
         if (this.initialized) {
           this._applyGains(0.45);
         }
+        this._fadeOutAndStopFire();
       }
 
       return !this.muted;
@@ -779,7 +684,7 @@
     }
 
     setWindVolume(volume01) {
-      this.windVolume = Math.max(0, Math.min(1, Number(volume01) || 0));
+      this.windVolume = this._clamp01(Number(volume01) || 0);
       if (this.initialized) {
         this._applyGains(0.15);
         if (!this.muted && this.windVolume > 0.01 && this.gustTimerId === null) {
@@ -791,22 +696,19 @@
     }
 
     setFireVolume(volume01) {
-      this.fireVolume = Math.max(0, Math.min(1, Number(volume01) || 0));
-      if (this.initialized) {
-        this._applyGains(0.15);
-        if (!this.muted && this.fireVolume > 0.01 && this.fireTimerId === null) {
-          this._scheduleFireEvent();
-        } else if (this.fireVolume <= 0.01) {
-          this._stopFireScheduler();
+      this.fireVolume = this._clamp01(Number(volume01) || 0);
+      if (!this.muted) {
+        if (this.fireVolume <= 0.01) {
+          this._fadeOutAndStopFire();
+        } else {
+          this._startFirePlayback();
+          this._tickFireLoop(0);
         }
       }
     }
 
-    /**
-     * 눈 물리 엔진의 실시간 바람 강도에 맞춰 다층 바람 필터/게인 연동
-     */
     setWindIntensity(factor) {
-      this.windIntensity = Math.max(0, Math.min(1, Number(factor) || 0));
+      this.windIntensity = this._clamp01(Number(factor) || 0);
       if (!this.initialized || this.muted || !this.ctx) return;
 
       const now = this.ctx.currentTime;
@@ -841,13 +743,13 @@
       this.windBus.gain.setTargetAtTime(windTarget, now, 0.35);
     }
 
-    /**
-     * 수면 타이머 종료 직전 페이드아웃 배율 설정 (0 ~ 1)
-     */
     setFadeMultiplier(multiplier) {
-      this.fadeMultiplier = Math.max(0, Math.min(1, Number(multiplier)));
+      this.fadeMultiplier = this._clamp01(Number(multiplier));
       if (this.initialized && !this.muted) {
         this._applyGains(0.2);
+      }
+      if (this.fireDecksReady && !this.muted) {
+        this._tickFireLoop(0);
       }
     }
   }
