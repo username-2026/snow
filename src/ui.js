@@ -112,6 +112,7 @@
       this.toggleUnlimitedSnow = document.getElementById("toggle-unlimited-snow");
       this.toggleClock = document.getElementById("toggle-clock");
       this.toggleMouse = document.getElementById("toggle-mouse");
+      this.buildSnowmanBtn = document.getElementById("build-snowman-btn");
       this.clearSnowBtn = document.getElementById("clear-snow-btn");
     }
 
@@ -417,6 +418,10 @@
         this.toggleMouse.setAttribute("aria-checked", String(this.settings.mouseInteractive));
         this.snowEngine.setMouseInteractive(this.settings.mouseInteractive);
         this._saveSettings();
+      });
+
+      this.buildSnowmanBtn.addEventListener("click", () => {
+        this.snowEngine.buildSnowman();
       });
 
       this.clearSnowBtn.addEventListener("click", () => {

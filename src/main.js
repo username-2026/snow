@@ -36,6 +36,7 @@
       scenes.drawMidground(ctx, logicalWidth, logicalHeight, timeSec, currentTheme);
       snowEngine.drawFlakes(ctx, lightZone, "front");
       snowEngine.drawAccumulation(ctx, currentTheme);
+      snowEngine.drawSnowObjects(ctx, timeSec, lightZone);
       scenes.drawForeground(ctx, logicalWidth, logicalHeight, timeSec, currentTheme);
     }
 

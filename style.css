@@ -883,6 +883,8 @@ body.cursor-hidden {
 .fieldset-action {
   display: flex;
   justify-content: flex-end;
+  gap: 8px;
+  flex-wrap: wrap;
   padding-top: 2px;
 }
 
