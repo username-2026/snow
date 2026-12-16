@@ -37,23 +37,3 @@
 | `C` | 우측 상단 미니멀 시계 표시 / 숨김 |
 | `H` | 하단 컨트롤 바 즉시 숨김 / 표시 |
 | `Esc` | 열린 설정 창 닫기 |
-
----
-
-## 무료 웹 서버에 올리는 방법
-
-이 프로젝트는 순수 정적 파일(`index.html`, `style.css`, `manifest.json`, `밤의가로등.png`, `설산숲.png`, `창문.png`, `u_d3475dm30o-fire-sound-222359.mp3`, `assets/`, `src/`)로만 구성되어 아래 서비스에서 **완전 무료**로 인터넷에 배포할 수 있습니다. (단, `.agents/` 폴더가 있다면 배포 폴더에서 제외해도 앱 동작에는 영향이 없습니다.)
-
-### 방법 1. Cloudflare Pages (가장 빠름 · 무제한 트래픽)
-1. [Cloudflare Dashboard](https://dash.cloudflare.com/)에 로그인 → **Workers & Pages** → **Pages** → **Upload assets**.
-2. 프로젝트 이름 입력 후 `snow` 폴더 안의 파일(`index.html`, `style.css`, `manifest.json`, `*.png`, `*.mp3`, `assets`, `src`)을 드래그 앤 드롭.
-3. **Deploy site** 클릭 시 즉시 `https://프로젝트명.pages.dev` 주소 생성 완료.
-
-### 방법 2. Netlify Drop (가입 후 1분 드래그 앤 드롭)
-1. [Netlify Drop](https://app.netlify.com/drop) 접속 후 로그인.
-2. `snow` 폴더를 화면 중앙에 끌어다 놓으면 즉시 무료 HTTPS 주소 발급.
-
-### 방법 3. GitHub Pages
-1. GitHub에 새 저장소(Repository)를 만들고 `snow` 폴더 파일들을 업로드(Push).
-2. 저장소 **Settings → Pages → Source**에서 `Deploy from a branch` (`main` / `/ (root)`) 선택 후 저장.
-3. 잠시 후 `https://사용자명.github.io/저장소명/` 주소로 접속 가능.
